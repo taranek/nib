@@ -52,6 +52,8 @@ export interface CardData {
   targetLanguage: string;
   /** Whether to show the per-change rule explainers under grammar fixes. */
   explainFixes: boolean;
+  /** Titles of the links inside `original`, in order (Slack's inline links). */
+  links?: string[];
   /** Grammar card: the one word the fix changes, offered for the dictionary. */
   addableWord?: string | null;
 }

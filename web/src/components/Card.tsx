@@ -27,6 +27,7 @@ import { Chip } from "@/components/ui/chip";
 import { IconButton } from "@/components/ui/icon-button";
 import { countChanges } from "@/lib/diff";
 import { displayName } from "@/models/adapters";
+import { keepsLinks } from "@/lib/links";
 import { DiffText } from "./DiffText";
 import { TextSkeleton } from "./TextSkeleton";
 
@@ -380,8 +381,12 @@ function RewriteBody({ card }: { card: CardData }) {
   const activeRes = results[current];
   const refining = refiningStyle === current;
   const activeText = refined[current] ?? activeRes?.text ?? "";
+  // Typing back a rewrite that dropped or reworded a link would destroy it.
+  const breaksLink =
+    !refining && activeText !== "" && !keepsLinks(activeText, card.links ?? []);
   const canAccept =
     !refining &&
+    !breaksLink &&
     (refined[current] != null ||
       (!!activeRes && !activeRes.loading && !activeRes.error)) &&
     activeText !== "" &&
@@ -391,7 +396,7 @@ function RewriteBody({ card }: { card: CardData }) {
     (style: string, convo: ChatMsg[]) => {
       setRefiningStyle(style);
       const full: ChatMsg[] = [
-        { role: "system", content: refineSystem(language) },
+        { role: "system", content: refineSystem(language, card.links) },
         ...convo,
       ];
       chatRefine(full, card.llmUrl).then((out) => {
@@ -404,7 +409,7 @@ function RewriteBody({ card }: { card: CardData }) {
         setRefined((p) => ({ ...p, [style]: out }));
       });
     },
-    [card.llmUrl, language],
+    [card.llmUrl, card.links, language],
   );
 
   // `reset` (chips) starts a fresh conversation from the original; otherwise it
@@ -542,6 +547,7 @@ function RewriteBody({ card }: { card: CardData }) {
                   language={language}
                   attempt={attempts[s.id] ?? 0}
                   target={card.targetLanguage}
+                  links={card.links}
                   override={refined[s.id]}
                   refining={refiningStyle === s.id}
                   onResult={onResult}
@@ -642,6 +648,11 @@ function RewriteBody({ card }: { card: CardData }) {
             </IconButton>
           </>
         )}
+        {breaksLink && (
+          <span className="text-[11px] text-muted-foreground">
+            This would remove your link
+          </span>
+        )}
         <Button
           variant="brand"
           disabled={!canAccept}
@@ -693,6 +704,7 @@ function RewritePanel({
   target,
   override,
   refining,
+  links,
   onResult,
 }: {
   style: string;
@@ -712,11 +724,13 @@ function RewritePanel({
   target: string;
   override?: string;
   refining?: boolean;
+  /** Link titles the rewrite must keep verbatim. */
+  links?: string[];
   onResult: (id: string, s: RewriteState) => void;
 }) {
   const fetched = useRewrite(
     style, original, llmUrl, enabled && supported, language, attempt, target,
-    modelFile);
+    modelFile, links);
   const st: RewriteState =
     precomputed != null
       ? { loading: false, text: precomputed, error: false }

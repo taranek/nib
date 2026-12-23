@@ -1313,7 +1313,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 let role = AX.string(e, kAXRoleAttribute) ?? "?"
                 let text = AX.string(e, kAXValueAttribute) ?? AX.string(e, kAXTitleAttribute)
                     ?? AX.string(e, kAXDescriptionAttribute) ?? ""
-                nodes.append(String(repeating: "  ", count: depth) + role + " " + String(text.prefix(50)).debugDescription)
+                nodes.append(String(repeating: "  ", count: depth) + role + " " + String(text.prefix(400)).debugDescription)
                 for c in (AX.copy(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, depth + 1) }
             }
             walk(el, 0)
@@ -2188,6 +2188,10 @@ final class AppController: NSObject, NSApplicationDelegate {
             "original": text,
             "result": "",
             "styles": Self.styleList,
+            // Rewrites have to carry these over verbatim to be typed back.
+            "links": rephraseElement.map { el in
+                AX.linkRanges(el, in: text).map { (text as NSString).substring(with: $0) }
+            } ?? [],
             "llmUrl": chatURL(for: .compose).absoluteString,
             "llmUrls": routing.urls,
             "llmModels": models,
@@ -2583,15 +2587,21 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// link are skipped (the link wins over the rewrite).
     private func typeHunks(from old: String, to new: String, at base: Int,
                            in element: AXUIElement, fieldBefore: String) {
+        let length = (old as NSString).length
         let links = AX.linkRanges(element, in: fieldBefore)
-        let all = TextHunks.diff(old, new).map {
+            .filter { $0.location < base + length && $0.location + $0.length > base }
+            .map { NSRange(location: $0.location - base, length: $0.length) }
+        guard let plan = TextHunks.plan(old, new, protected: links) else {
+            // The card keeps Accept off for these; a last line of defence.
+            Log.warn(.action, "write-back refused", ["reason": "rewrite would break a link"])
+            NSSound.beep()
+            return
+        }
+        let hunks = plan.map {
             TextHunks.Hunk(range: NSRange(location: base + $0.range.location, length: $0.range.length),
                            replacement: $0.replacement)
         }
-        let hunks = all.filter { !TextHunks.overlaps($0.range, links) }
-        Log.info(.action, "write-back by hunks", [
-            "hunks": hunks.count, "skippedForLinks": all.count - hunks.count, "links": links.count,
-        ])
+        Log.info(.action, "write-back by hunks", ["hunks": hunks.count, "links": links.count])
         guard !hunks.isEmpty else { return }
         let expected = TextHunks.apply(hunks, to: fieldBefore)
         let typist = Typist(element: element)
@@ -2601,6 +2611,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         let end = base + (old as NSString).length
             + (expected as NSString).length - (fieldBefore as NSString).length
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
+            // The offsets are only good for the text they were computed from.
+            guard typist.value() == fieldBefore else {
+                Log.warn(.action, "write-back abandoned", ["reason": "field changed meanwhile"])
+                return
+            }
             for h in hunks.reversed() { typist.replace(h.range, with: h.replacement) }
             typist.pinSelection(NSRange(location: end, length: 0))
             typist.verifyAndRepair(expected: expected, caret: end)
@@ -2932,8 +2947,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Whether Nib is switched off for the app in front right now.
     private func isBlockedApp() -> Bool {
         guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
-        return blockedApps[id] != nil
+        return blockedApps[id] != nil || Self.terminalApps.contains(id)
     }
+
+    /// Terminals expose their whole scrollback as one editable text area that
+    /// changes with every line of output: endless checks, nothing to correct.
+    private static let terminalApps: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+        "com.cmuxterm.app", "net.kovidgoyal.kitty", "org.alacritty",
+        "com.github.wez.wezterm", "dev.warp.Warp-Stable", "co.zeit.hyper",
+    ]
 
     private func showStatusMenu() {
         guard let button = statusItem?.button else { return }

@@ -37,14 +37,25 @@ def state():
     return call("state")
 
 
+# Stretch waits when the machine is busy (a cold or shared LLM): LOCO_E2E_SLOW=3
+SLOW = float(os.environ.get("LOCO_E2E_SLOW", "1"))
+
+
 def wait_for(pred, timeout=10.0, every=0.2, what="condition"):
-    end = time.time() + timeout
+    end = time.time() + timeout * SLOW
     while time.time() < end:
         st = state()
         if pred(st):
             return st
         time.sleep(every)
     raise TimeoutError(f"timed out waiting for {what}: {json.dumps(state())[:600]}")
+
+
+def field_text():
+    """The field's text as the app holds it now. `state()["text"]` is the last
+    text Nib CHECKED, which lags by a whole check on a slow model."""
+    tree = state().get("fieldTree") or [""]
+    return json.loads(tree[0].split(" ", 1)[1]) if " " in tree[0] else ""
 
 
 def move(x, y, steps=12):
@@ -138,11 +149,19 @@ def flow(out_dir, dm_prefix,
         return steps
 
     # 0. focus the composer (bottom of the window) and start from an empty draft
-    click(x + w // 2, y + h - 75)
-    try:
-        st = wait_for(lambda s: s.get("field") and s["field"]["y"] > y + h / 2, 3, what="composer focus")
-    except TimeoutError:
+    # A banner under the composer (sign-in, trial) pushes it up: try higher too.
+    for up in (75, 125, 160):
+        click(x + w // 2, y + h - up)
+        try:
+            st = wait_for(lambda s: s.get("field") and s["field"]["y"] > y + h / 2, 2, what="composer focus")
+            break
+        except TimeoutError:
+            st = None
+    if not st:
         step("composer focused", False)
+        return steps
+    if (st.get("text") or "").strip():
+        step("composer empty", False, note="there is a draft here; not touching it")
         return steps
     field = st["field"]
     key("a", "cmd"); key("delete")
@@ -279,7 +298,7 @@ def flow(out_dir, dm_prefix,
         time.sleep(0.6)
         type_text(" ok")
         time.sleep(0.8)
-        after = state().get("text", "")
+        after = field_text()
         step("typing continues after card", "definitely ok" in after, text=after)
     finally:
         # Leave no draft behind (never sent — Return is never pressed). Close

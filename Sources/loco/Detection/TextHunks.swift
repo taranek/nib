@@ -87,6 +87,65 @@ enum TextHunks {
         }
     }
 
+    /// The edits turning `old` into `new` without touching a protected range
+    /// (indices into `old`), or nil when that can't be done. All or nothing:
+    /// dropping only the edits that hit a link left half-rewritten sentences.
+    static func plan(_ old: String, _ new: String, protected: [NSRange]) -> [Hunk]? {
+        let direct = diff(old, new)
+        if !direct.contains(where: { overlaps($0.range, protected) }) {
+            return coalesce(direct, in: old, protected: protected)
+        }
+        // A bigger rewrite can pair words across a link by accident. If every
+        // link title survives, in order, edit the text between links instead.
+        let o = old as NSString, n = new as NSString
+        var hunks: [Hunk] = [], oldAt = 0, newAt = 0
+        func gap(_ oldEnd: Int, _ newEnd: Int) {
+            let a = o.substring(with: NSRange(location: oldAt, length: oldEnd - oldAt))
+            let b = n.substring(with: NSRange(location: newAt, length: newEnd - newAt))
+            hunks += diff(a, b).map {
+                Hunk(range: NSRange(location: oldAt + $0.range.location, length: $0.range.length),
+                     replacement: $0.replacement)
+            }
+        }
+        for p in protected.sorted(by: { $0.location < $1.location }) {
+            guard p.location >= oldAt, p.location + p.length <= o.length else { return nil }
+            let found = n.range(of: o.substring(with: p),
+                                range: NSRange(location: newAt, length: n.length - newAt))
+            guard found.location != NSNotFound else { return nil }
+            gap(p.location, found.location)
+            oldAt = p.location + p.length
+            newAt = found.location + found.length
+        }
+        gap(o.length, n.length)
+        guard !hunks.contains(where: { overlaps($0.range, protected) }) else { return nil }
+        return coalesce(hunks, in: old, protected: protected)
+    }
+
+    /// Join edits separated by only a word or two: one replacement reads as one
+    /// change, several make the caret hop around the message. Text that may
+    /// carry formatting of its own (mentions, emoji codes, code) stays apart.
+    static func coalesce(_ hunks: [Hunk], in old: String, protected: [NSRange]) -> [Hunk] {
+        let ns = old as NSString
+        let special = CharacterSet(charactersIn: "@:`*_~#<>\n")
+        var out: [Hunk] = []
+        for h in hunks {
+            if let last = out.last {
+                let from = last.range.location + last.range.length
+                let between = NSRange(location: from, length: h.range.location - from)
+                let text = ns.substring(with: between)
+                if between.length <= 12, text.rangeOfCharacter(from: special) == nil,
+                   !overlaps(between, protected) {
+                    out[out.count - 1] = Hunk(
+                        range: NSUnionRange(last.range, h.range),
+                        replacement: last.replacement + text + h.replacement)
+                    continue
+                }
+            }
+            out.append(h)
+        }
+        return out
+    }
+
     /// Corrections with every edit inside a protected range (a link's text)
     /// reverted; corrections left with no edits are dropped. `fullText` is the
     /// field text the protected ranges index into.

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { keepLinksRule } from "@/lib/links";
 
 // The rewrite styles' instructions. The card fetches the local LLM directly
 // from the webview, so these are the live prompts (Swift's RewriteStyle copy
@@ -159,6 +160,7 @@ async function fetchRewrite(
   attempt: number,
   target: string,
   modelFile?: string,
+  links: string[] = [],
 ): Promise<string | null> {
   const retry = attempt > 0;
   let instruction =
@@ -184,6 +186,7 @@ async function fetchRewrite(
   // First pass is deterministic (temp 0). "Try again" passes attempt>0, which
   // rotates a prompt nudge (the real lever for variety on a small model) and
   // raises the temperature + varies the seed.
+  instruction += keepLinksRule(links);
   if (retry) {
     instruction += RETRY_NUDGES[(attempt - 1) % RETRY_NUDGES.length];
   }
@@ -223,7 +226,7 @@ async function fetchRewrite(
 export type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
 
 /** System prompt for the refine conversation — edits accumulate across turns. */
-export function refineSystem(language: string | null): string {
+export function refineSystem(language: string | null, links: string[] = []): string {
   let s =
     "You revise the user's text step by step. Apply each new instruction ON TOP " +
     "of your previous result, keeping all earlier changes plus the original " +
@@ -234,7 +237,7 @@ export function refineSystem(language: string | null): string {
   if (language) {
     s += ` The text is written in ${language}; keep results in ${language} unless asked otherwise.`;
   }
-  return s;
+  return s + keepLinksRule(links);
 }
 
 /** Run a refine conversation (system + alternating user/assistant turns) so the
@@ -631,6 +634,8 @@ export function useRewrite(
   attempt: number,
   target: string,
   modelFile?: string,
+  /** Link titles the rewrite must keep verbatim. */
+  links: string[] = [],
 ): RewriteState {
   const key = `${style}|${text}|${attempt}|${target}`;
   const [state, setState] = useState<RewriteState>(() =>
@@ -647,7 +652,7 @@ export function useRewrite(
     }
     let cancelled = false;
     setState({ loading: true, text: "", error: false });
-    fetchRewrite(style, text, llmUrl, language, attempt, target, modelFile).then((result) => {
+    fetchRewrite(style, text, llmUrl, language, attempt, target, modelFile, links).then((result) => {
       if (cancelled) return;
       if (result != null) {
         cache.set(key, result);
