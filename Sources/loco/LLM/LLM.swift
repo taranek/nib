@@ -364,6 +364,13 @@ struct LLMClient {
     /// generic prompt-echo markers are always applied on top.
     var echoMarkers: [String] = []
     var maxGrowth: Double = 2.0
+    /// The exact instruction a grammar fine-tune was trained on (from the
+    /// manifest). Set: sent alone, without our worked examples — they teach
+    /// general models a style the fine-tune already has its own rules for.
+    var grammarPrompt: String?
+    /// Serving model's file name; keeps one model's cached answers from being
+    /// returned after the user switches to another.
+    var modelFile: String = ""
 
     private static let correctPrompt = """
     You improve one sentence from a message someone is writing. Read the whole \
@@ -490,7 +497,8 @@ struct LLMClient {
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > 1 else { return nil }
 
-        if let cached = await GrammarCache.shared.get(trimmed) {
+        let cacheKey = modelFile + "\u{1F}" + trimmed
+        if let cached = await GrammarCache.shared.get(cacheKey) {
             Log.debug(.llm, "grammar cache hit", ["chars": trimmed.count,
                                                   "changed": cached != trimmed])
             return cached == trimmed ? nil : SentenceCorrection(original: trimmed, corrected: cached)
@@ -501,8 +509,8 @@ struct LLMClient {
         Log.debug(.llm, "grammar request", ["req": req, "chars": trimmed.count,
                                             "port": chatURL.port ?? 0])
 
-        let messages: [[String: Any]] = [["role": "system", "content": Self.correctPrompt]]
-            + Self.fewShot
+        let messages: [[String: Any]] = [["role": "system", "content": grammarPrompt ?? Self.correctPrompt]]
+            + (grammarPrompt == nil ? Self.fewShot : [])
             + [["role": "user", "content": trimmed]]
         let body: [String: Any] = [
             "messages": messages,
@@ -566,7 +574,7 @@ struct LLMClient {
                 "reason": "prompt echo or runaway length",
                 "in": String(trimmed.prefix(60)), "out": String(corrected.prefix(60)),
             ])
-            await GrammarCache.shared.set(trimmed, trimmed)
+            await GrammarCache.shared.set(cacheKey, trimmed)
             return nil
         }
 
@@ -592,7 +600,7 @@ struct LLMClient {
         Log.info(.llm, changed ? "sentence rewritten" : "sentence already fine",
                  ["req": req, "ms": Log.ms(since: started), "chars": trimmed.count])
         if changed { Log.debug(.llm, "rewrite", ["req": req, "in": trimmed, "out": normalized]) }
-        await GrammarCache.shared.set(trimmed, normalized)
+        await GrammarCache.shared.set(cacheKey, normalized)
         return changed ? SentenceCorrection(original: trimmed, corrected: normalized) : nil
     }
 

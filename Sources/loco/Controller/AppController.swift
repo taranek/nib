@@ -1009,10 +1009,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         // routing); the serving model's manifest quirks drive validation.
         let grammarServer = server(for: .grammar)
         let grammarFile = taskModelFile(for: .grammar)
-        let quirks = ModelManifest.byFile(grammarFile)?.validate
+        let grammarModel = ModelManifest.byFile(grammarFile)
+        let quirks = grammarModel?.validate
         let client = LLMClient(chatURL: grammarServer.chatURL,
                                echoMarkers: quirks?.echoMarkers ?? [],
-                               maxGrowth: quirks?.maxGrowth ?? 2.0)
+                               maxGrowth: quirks?.maxGrowth ?? 2.0,
+                               grammarPrompt: grammarModel?.grammarPrompt,
+                               modelFile: grammarFile)
         guard grammarServer.status == .ready else {
             currentCorrections = []
             currentFullText = text

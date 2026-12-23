@@ -46,7 +46,12 @@ enum GrammarEval {
         case "llm":
             let url = URL(string: arg("--llm-url", args)
                           ?? "http://127.0.0.1:18080/v1/chat/completions")!
-            let client = LLMClient(chatURL: url)
+            // --grammar-prompt FILE: evaluate a fine-tune with the instruction
+            // it was trained on, exactly as the app sends it.
+            let prompt = arg("--grammar-prompt", args)
+                .flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let client = LLMClient(chatURL: url, grammarPrompt: prompt)
             check = { await client.corrections(in: $0.text) }
         default:
             let url = URL(string: arg("--lt-url", args) ?? "http://127.0.0.1:8081")!

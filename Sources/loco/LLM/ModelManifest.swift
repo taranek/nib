@@ -24,6 +24,8 @@ struct ManifestModel: Decodable {
     let languages: [String]?
     let license: String
     let validate: Validate?
+    /// Instruction a grammar fine-tune was trained on; nil = Nib's own prompt.
+    let grammarPrompt: String?
 }
 
 enum ModelManifest {
