@@ -2,12 +2,17 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Check, RefreshCw, RotateCcw } from "lucide-react";
 import { CardHeader } from "./CardHeader";
-import { type SettingsState, onSandboxApplied, send } from "@/bridge";
-import { ModelCatalog } from "./ModelCatalog";
+import {
+  type DownloadProgress,
+  type SettingsState,
+  onDownloadProgress,
+  onSandboxApplied,
+  send,
+} from "@/bridge";
+import { CATALOG } from "./ModelCatalog";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
-import { Pill } from "@/components/ui/pill";
 import { NibN } from "./NibN";
 import { ShaderBackground } from "./ShaderBackground";
 
@@ -28,7 +33,7 @@ const item = {
 };
 
 /** Animated first-run onboarding: a glyph + welcome that gives way to a 2-step
- *  setup (Grant Accessibility → Add a model). */
+ *  setup (Grant Accessibility → the model downloads by itself). */
 const DEV = import.meta.env.DEV;
 
 export function Onboarding({ state }: { state: SettingsState }) {
@@ -365,15 +370,30 @@ function Intro({ onStart }: { onStart: () => void }) {
   );
 }
 
+const DEFAULT_MODEL = CATALOG.find((m) => m.recommended) ?? CATALOG[0];
+
 function Setup({ state }: { state: SettingsState }) {
   const hasModel = !!state.model && state.model !== "—";
-  // With a model already set, "Change" re-expands the download catalog.
-  const [browsing, setBrowsing] = useState(false);
-  // A new model arrived (download or picker) — collapse the catalog.
+  // Nib picks the model: the catalog's recommended one starts downloading as
+  // soon as this screen opens. Settings still lists the others.
+  const [dl, setDl] = useState<DownloadProgress | null>(null);
+  const fetchModel = useCallback(() => {
+    setDl(null);
+    // Swift ignores this while a download runs, and just activates a model
+    // that is already on disk.
+    send({ type: "downloadModel", id: DEFAULT_MODEL.id });
+  }, []);
+  useEffect(
+    () =>
+      onDownloadProgress((d) => {
+        if (d.id === DEFAULT_MODEL.id) setDl(d);
+      }),
+    [],
+  );
   useEffect(() => {
-    setBrowsing(false);
-  }, [state.model]);
-  const catalogOpen = !hasModel || browsing;
+    if (!hasModel) fetchModel();
+  }, [hasModel, fetchModel]);
+  const percent = Math.round((dl?.progress ?? 0) * 100);
   return (
     <motion.div
       className="flex flex-1 flex-col"
@@ -386,7 +406,7 @@ function Setup({ state }: { state: SettingsState }) {
           Finish setup
         </span>
         <span className="text-[12px] text-muted-foreground">
-          Two steps and you're set.
+          One permission, and Nib gets the rest ready.
         </span>
       </motion.header>
 
@@ -417,29 +437,37 @@ function Setup({ state }: { state: SettingsState }) {
           <Step
             n={2}
             done={hasModel}
-            title="Add an AI model"
+            title={hasModel ? "Nib is ready to write" : "Getting Nib ready"}
             hint={
-              hasModel ? (
-                <Pill title={state.model}>{state.model}</Pill>
-              ) : (
-                "Pick one to download — it runs entirely on your Mac."
-              )
+              hasModel
+                ? "It runs entirely on your Mac."
+                : dl?.error
+                  ? `${dl.error}. Check your connection and try again.`
+                  : `Downloading ${DEFAULT_MODEL.size}, once. It runs entirely on your Mac.`
             }
             action={
-              hasModel ? (
-                <Button
-                  size="sm"
-                  variant="default"
-                  onClick={() => setBrowsing((b) => !b)}
-                >
-                  {browsing ? "Close" : "Change"}
+              hasModel ? null : dl?.error ? (
+                <Button size="sm" variant="default" onClick={fetchModel}>
+                  Try again
                 </Button>
-              ) : null
+              ) : (
+                <span className="flex-none text-[12px] text-muted-foreground tabular-nums">
+                  {percent}%
+                </span>
+              )
             }
           />
-          {catalogOpen && (
-            <div className="ml-[28px]">
-              <ModelCatalog state={state} />
+          {!hasModel && !dl?.error && (
+            <div
+              role="progressbar"
+              aria-label="Download progress"
+              aria-valuenow={percent}
+              className="ml-[28px] h-1 overflow-hidden rounded-full bg-white/10"
+            >
+              <div
+                className="h-full origin-left rounded-full bg-[#2885ef] transition-transform duration-300 ease-out"
+                style={{ transform: `scaleX(${dl?.progress ?? 0})` }}
+              />
             </div>
           )}
         </motion.div>
