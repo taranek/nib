@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { answerFormat, type JsonFormat } from "@/lib/answerFormat";
 import { keepLinksRule } from "@/lib/links";
 
 // The rewrite styles' instructions. The card fetches the local LLM directly
@@ -130,7 +131,8 @@ import { isImplausibleOutput } from "@/models/adapters";
  *  server is up instead of hanging or failing on the first open. */
 async function postChat(
   llmUrl: string,
-  body: unknown,
+  body: object,
+  format: JsonFormat,
   retries = 10,
 ): Promise<unknown | null> {
   for (let attempt = 0; attempt < retries; attempt++) {
@@ -138,7 +140,7 @@ async function postChat(
       const res = await fetch(llmUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, ...(await answerFormat(llmUrl, format)) }),
         // Generous: covers slow generations under GPU contention.
         signal: AbortSignal.timeout(90_000),
       });
@@ -207,9 +209,8 @@ async function fetchRewrite(
       temperature: retry ? 0.8 : 0,
       ...(retry ? { seed: attempt, top_p: 0.95 } : {}),
       max_tokens: 1024,
-      response_format: SCHEMA,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    })) as any;
+    }, SCHEMA)) as any;
     if (!data) return null;
     const content: string | undefined = data?.choices?.[0]?.message?.content;
     if (!content) return null;
@@ -251,9 +252,8 @@ export async function chatRefine(
       messages,
       temperature: 0.4,
       max_tokens: 1024,
-      response_format: SCHEMA,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    })) as any;
+    }, SCHEMA)) as any;
     if (!data) return null;
     const content: string | undefined = data?.choices?.[0]?.message?.content;
     if (!content) return null;
@@ -306,7 +306,7 @@ async function fetchLanguage(
         ],
         temperature: 0,
         max_tokens: 24,
-        response_format: LANG_SCHEMA,
+        ...(await answerFormat(llmUrl, LANG_SCHEMA)),
       }),
     });
     if (!res.ok) return null;
@@ -455,7 +455,7 @@ async function fetchFixExplanations(
         ],
         temperature: 0,
         max_tokens: 128 * pairs.length,
-        response_format: explainSchema(pairs.length),
+        ...(await answerFormat(llmUrl, explainSchema(pairs.length))),
       }),
     });
     if (!res.ok) return null;
@@ -585,7 +585,7 @@ export async function fetchExamples(
         ],
         temperature: 0.3,
         max_tokens: 192,
-        response_format: EXAMPLES_SCHEMA,
+        ...(await answerFormat(llmUrl, EXAMPLES_SCHEMA)),
       }),
     });
     if (!res.ok) return null;

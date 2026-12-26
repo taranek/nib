@@ -21,6 +21,8 @@ export interface ModelAdapter {
   /** ISO codes the model is safe in; absent = no restriction. */
   languages?: string[];
   license: string;
+  /** Grammar fine-tunes only: the instruction the model was trained on. */
+  grammarPrompt?: string;
   /** Output-validation quirks (e.g. prompt-echoing fine-tunes). */
   validate?: {
     echoMarkers?: string[];
