@@ -44,8 +44,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     private static let languages = ["English", "German", "Polish"]
     private var targetLanguage = UserDefaults.standard.string(forKey: "targetLanguage")
         .flatMap { AppController.languages.contains($0) ? $0 : nil } ?? "English"
-    /// Show the per-change rule explainers under grammar fixes (Settings toggle).
-    private var explainFixes = UserDefaults.standard.object(forKey: "explainFixes") as? Bool ?? true
+    /// Per-change rule explainers under grammar fixes. Off: the model's rules and
+    /// reasons are too often clumsy or wrong.
+    private let explainFixes = false
     /// The ⌘⌘ reminder beside the field. The shortcut works either way.
     private var showAcceptHint = UserDefaults.standard.object(forKey: "showAcceptHint") as? Bool ?? true
     private lazy var hintDismiss = HintDismissPanel { [weak self] in
@@ -3826,7 +3827,6 @@ final class AppController: NSObject, NSApplicationDelegate {
                                   model: LLMPaths.modelName() ?? "—",
                                   targetLanguage: targetLanguage,
                                   onboardingCompleted: LLMPaths.onboardingCompleted(),
-                                  explainFixes: explainFixes,
                                   showAcceptHint: showAcceptHint,
                                   blockedApps: blockedApps.map { ["id": $0.key, "name": $0.value] },
                                   currentApp: lastActiveApp.map { ["id": $0.id, "name": $0.name] },
@@ -3874,9 +3874,6 @@ final class AppController: NSObject, NSApplicationDelegate {
                 targetLanguage = value
                 UserDefaults.standard.set(value, forKey: "targetLanguage")
             }
-        case "setExplainFixes":
-            explainFixes = (body["value"] as? NSNumber)?.boolValue ?? true
-            UserDefaults.standard.set(explainFixes, forKey: "explainFixes")
         case "setShowAcceptHint":
             setShowAcceptHint((body["value"] as? NSNumber)?.boolValue ?? true)
         case "listApps":

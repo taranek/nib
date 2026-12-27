@@ -124,7 +124,7 @@ export function Morph() {
             llmUrl: "http://127.0.0.1:18080/v1/chat/completions",
             ready: true,
             targetLanguage: "English",
-            explainFixes: true,
+            explainFixes: false,
           },
           rect: { x: 200, y: 220, w: 440, h: 280 },
         },

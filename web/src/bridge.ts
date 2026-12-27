@@ -69,8 +69,6 @@ export interface SettingsState {
   targetLanguage: string;
   /** Whether first-run onboarding has been completed (drives which view shows). */
   onboardingCompleted: boolean;
-  /** Whether to show the per-change rule explainers under grammar fixes. */
-  explainFixes: boolean;
   showAcceptHint: boolean;
   /** Apps the user has switched Nib off for (menu-bar icon → right-click). */
   blockedApps: { id: string; name: string }[];
@@ -120,7 +118,6 @@ type OutboundMessage =
   // Free / restore the global hotkey while the shortcut recorder is open.
   | { type: "beginHotkeyRecording" }
   | { type: "endHotkeyRecording" }
-  | { type: "setExplainFixes"; value: boolean }
   | { type: "setShowAcceptHint"; value: boolean }
   | { type: "unblockApp"; id: string }
   // Ask for the installed-app list; it arrives via setApps.

@@ -16,9 +16,6 @@ leaves your Mac.
   time, so it catches more than typos: awkward word order, roundabout phrasing,
   a word that doesn't say what you meant. It runs when you pause, not on every
   keystroke.
-- **Explained fixes** — each correction names the grammar rule in plain words
-  ("Verb form after 'can'"), with wrong → right examples on demand. Toggleable
-  in Settings.
 - **Rewrite card** — select text anywhere and press <kbd>⌘</kbd><kbd>`</kbd>
   (or hover the pill) for Rephrase / Shorten / Translate tabs, quick-edit chips,
   and a composer for custom instructions.
