@@ -84,11 +84,6 @@ function urlFor(card: CardData, style: string): string {
   return card.llmUrls?.[STYLE_TASK[style] ?? "compose"] ?? card.llmUrl;
 }
 
-/** Whether the model behind a style's task supports it. */
-function styleSupported(card: CardData, style: string): boolean {
-  return card.capabilities?.[STYLE_TASK[style] ?? "compose"] ?? true;
-}
-
 /** Friendly name of the model behind a task: catalog display name when the
  *  file is known, else the file name without its extension. */
 function modelLabel(card: CardData, task: "grammar" | "compose" | "translate") {
@@ -538,7 +533,6 @@ function RewriteBody({ card }: { card: CardData }) {
                   modelFile={card.llmModels?.[STYLE_TASK[s.id] ?? "compose"]}
                   explainUrl={card.llmUrl}
                   explain={card.explainFixes && (card.capabilities?.compose ?? true)}
-                  supported={styleSupported(card, s.id)}
                   precomputed={
                     s.id === "grammar" ? card.grammarResult : undefined
                   }
@@ -672,26 +666,6 @@ function RewriteBody({ card }: { card: CardData }) {
   );
 }
 
-/** Shown when the tab's backing model lacks the capability (e.g. a grammar-only
- *  fine-tune asked to rephrase): explain and route to Settings. */
-function UnsupportedPanel({ style }: { style: string }) {
-  const what =
-    style === "translate" ? "translate" : "rewrite text";
-  return (
-    <div className={BODY}>
-      <div className="flex flex-col items-start gap-2 py-1">
-        <span className="text-[13px] text-muted-foreground">
-          The current model is built for grammar fixes only — it can't {what}.
-          Pick a different model for this task in Settings.
-        </span>
-        <Button size="sm" variant="default" onClick={() => send({ type: "openSettings" })}>
-          Open Settings
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 function RewritePanel({
   style,
   original,
@@ -699,7 +673,6 @@ function RewritePanel({
   modelFile,
   explainUrl,
   explain,
-  supported,
   precomputed,
   enabled,
   language,
@@ -718,7 +691,6 @@ function RewritePanel({
   /** Compose-model URL for explainers (may differ from the tab's own URL). */
   explainUrl: string;
   explain: boolean;
-  supported: boolean;
   /** Ready-made result (Harper grammar) — rendered instead of fetching. */
   precomputed?: string;
   enabled: boolean;
@@ -732,7 +704,7 @@ function RewritePanel({
   onResult: (id: string, s: RewriteState) => void;
 }) {
   const fetched = useRewrite(
-    style, original, llmUrl, enabled && supported, language, attempt, target,
+    style, original, llmUrl, enabled, language, attempt, target,
     modelFile, links);
   const st: RewriteState =
     precomputed != null
@@ -752,7 +724,6 @@ function RewritePanel({
     isGrammar && explain && corrected && override == null,
   );
 
-  if (!supported) return <UnsupportedPanel style={style} />;
   if (refining)
     return (
       <div className={BODY}>

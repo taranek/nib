@@ -14,7 +14,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Toggle } from "@/components/ui/toggle";
-import { Pill } from "@/components/ui/pill";
 import { StatusDot } from "@/components/ui/status-dot";
 import { Onboarding } from "@/components/Onboarding";
 import { MODEL, ModelDownload } from "@/components/ModelDownload";
@@ -116,7 +115,7 @@ function SettingsHeader({
   );
 }
 
-type Route = "main" | "popover" | "models" | "apps" | "dictionary";
+type Route = "main" | "popover" | "apps" | "dictionary";
 
 /** A row on the main settings menu that opens a sub-page. Whole row is the hit
  *  target; on hover the chevron brightens and "Open" fades in — nothing moves. */
@@ -124,12 +123,10 @@ function NavRow({
   title,
   subtitle,
   onClick,
-  status,
 }: {
   title: string;
   subtitle: string;
   onClick: () => void;
-  status?: boolean;
 }) {
   return (
     <button
@@ -138,7 +135,6 @@ function NavRow({
     >
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className={LABEL}>
-          {status !== undefined && <StatusDot ok={status} />}
           {title}
         </span>
         <span className={HINT}>{subtitle}</span>
@@ -155,7 +151,6 @@ function NavRow({
 const ROUTE_TITLE: Record<Route, string> = {
   main: "Nib",
   popover: "Popover",
-  models: "Model",
   apps: "Apps",
   dictionary: "Dictionary",
 };
@@ -244,7 +239,12 @@ export function Settings() {
     [],
   );
 
-  const llmReady = state.llmStatus.toLowerCase() === "ready";
+  const hasModel = !!state.model && state.model !== "—";
+  // Nib stops an unused model to free its memory; that is not a fault.
+  const modelStatus =
+    state.llmStatus === "Stopped"
+      ? "Idle, starts when you write"
+      : state.llmStatus;
   const wrapRef = useRef<HTMLDivElement>(null);
   // Settings is one card with two screens; "apps" replaces the main one.
   const [route, setRoute] = useState<Route>("main");
@@ -418,32 +418,6 @@ export function Settings() {
           </section>
           </div>
             </>
-          ) : route === "models" ? (
-            <>
-          {/* The sections scroll; the header stays put. A pixel cap, not a vh
-              one — the window is sized to this content, so a viewport-relative
-              height would chase itself. */}
-          <div className="thin-scroll -mr-4 flex max-h-[520px] flex-col gap-3.5 overflow-y-auto overscroll-contain pr-4">
-
-                    <section className={SECTION}>
-            <div className={ROW}>
-              <div className={FIELD}>
-                <span className={LABEL}>
-                  <StatusDot ok={llmReady} />
-                  Local AI
-                </span>
-                <Pill title={state.model}>
-                  {llmReady ? displayName(state.model) : state.llmStatus}
-                </Pill>
-              </div>
-            </div>
-            <span className={HINT}>
-              {MODEL.display.note}. Your text never leaves this Mac.
-            </span>
-            {state.model !== MODEL.file && <ModelDownload />}
-          </section>
-          </div>
-            </>
           ) : (
             <>
           {/* The sections scroll; the header stays put. A pixel cap, not a vh
@@ -456,12 +430,6 @@ export function Settings() {
                 title="Popover"
                 subtitle="Suggestions, shortcut, and translation."
                 onClick={() => goTo("popover")}
-              />
-          <NavRow
-                title="Model"
-                subtitle="Runs on your Mac."
-                onClick={() => goTo("models")}
-                status={llmReady}
               />
           <NavRow
                 title="Dictionary"
@@ -478,6 +446,20 @@ export function Settings() {
                 onClick={() => goTo("apps")}
               />
           </div>
+          <section className={SECTION}>
+            <div className={FIELD}>
+              <span className={LABEL}>
+                <StatusDot ok={hasModel && !modelStatus.startsWith("Error")} />
+                Model
+              </span>
+              <span className={HINT}>
+                {hasModel
+                  ? `${displayName(state.model)} · ${modelStatus}`
+                  : "Not downloaded yet."}
+              </span>
+            </div>
+            {state.model !== MODEL.file && <ModelDownload />}
+          </section>
           <section className={SECTION}>
             <div className={ROW}>
               <div className={FIELD}>
