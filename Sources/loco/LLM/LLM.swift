@@ -447,6 +447,15 @@ struct LLMClient {
         ],
     ]
 
+    /// The same JSON shape for a grammar fine-tune, as a plain GBNF grammar.
+    /// With `response_format`, llama.cpp's Gemma 4 chat format won't let the
+    /// answer start with `{"`: a model trained to answer that way is pushed
+    /// into a "thinking" text until it runs out of tokens.
+    private static let correctGrammar = #"""
+    root ::= "{\"corrected\": \"" char* "\"}"
+    char ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+    """#
+
     /// Correct the input sentence by sentence (concurrently). Returns only the
     /// sentences the model actually changed, paired with their corrections.
     func corrections(in text: String) async -> [SentenceCorrection] {
@@ -513,12 +522,19 @@ struct LLMClient {
         let messages: [[String: Any]] = [["role": "system", "content": grammarPrompt ?? Self.correctPrompt]]
             + (grammarPrompt == nil ? Self.fewShot : [])
             + [["role": "user", "content": trimmed]]
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "messages": messages,
             "temperature": 0,
             "max_tokens": 512,
-            "response_format": Self.correctSchema,
         ]
+        if grammarPrompt == nil {
+            body["response_format"] = Self.correctSchema
+        } else {
+            // The fine-tune's training prompts carried Gemma's thinking marker,
+            // answered directly. The prompt has to match; it doesn't think.
+            body["grammar"] = Self.correctGrammar
+            body["chat_template_kwargs"] = ["enable_thinking": true]
+        }
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
 
         var request = URLRequest(url: chatURL)
