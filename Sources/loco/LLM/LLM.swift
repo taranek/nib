@@ -242,6 +242,7 @@ final class LLMServer {
             "-ngl", "999",
             "-c", "8192",
             "--parallel", "4",        // overlap the per-sentence requests
+            "--cache-ram", "0",       // don't keep old conversations: up to 8 GB by default
             "--reasoning-budget", "0",
             "--jinja",
         ]
