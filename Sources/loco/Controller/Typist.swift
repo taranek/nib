@@ -78,6 +78,30 @@ struct Typist: @unchecked Sendable {
         }
     }
 
+    /// Replace `range` through the Accessibility API. False when the editor
+    /// ignored it (Chromium and Electron do), with nothing changed.
+    func write(_ range: NSRange, _ text: String) -> Bool {
+        guard let watched else { return false }
+        pinSelection(range)
+        guard let now = AX.selectedRange(watched.element),
+              now.location == range.location, now.length == range.length else { return false }
+        let before = value()
+        AXUIElementSetAttributeValue(watched.element, kAXSelectedTextAttribute as CFString,
+                                     text as CFString)
+        return value() != before || waitForChange(from: before, upTo: 3)
+    }
+
+    /// Wait until ⌘, ⇧, ⌥ and ⌃ are up: keys posted while the user still holds a
+    /// shortcut would arrive as shortcuts themselves. False if they stay down.
+    func waitForModifiersUp() -> Bool {
+        let held: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl]
+        for _ in 0..<200 {
+            if CGEventSource.flagsState(.combinedSessionState).isDisjoint(with: held) { return true }
+            usleep(10_000)
+        }
+        return false
+    }
+
     /// Replace `range` with `text`: type over it, or delete it when `text` is
     /// empty.
     func replace(_ range: NSRange, with text: String) {

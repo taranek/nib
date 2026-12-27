@@ -51,8 +51,17 @@ enum GrammarEval {
             let prompt = arg("--grammar-prompt", args)
                 .flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let client = LLMClient(chatURL: url, grammarPrompt: prompt)
-            check = { await client.corrections(in: $0.text) }
+            // --stream: the fast engine, which marks words before correcting them.
+            let streams = args.contains("--stream")
+            let client = LLMClient(chatURL: url, grammarPrompt: prompt, streams: streams)
+            check = { c in
+                guard streams else { return await client.corrections(in: c.text) }
+                let start = Date()
+                return await client.corrections(in: c.text) { sentence, ranges in
+                    let words = ranges.map { (sentence as NSString).substring(with: $0) }
+                    print("  early \(Int(Date().timeIntervalSince(start) * 1000))ms \(words) in \(sentence)")
+                }
+            }
         default:
             let url = URL(string: arg("--lt-url", args) ?? "http://127.0.0.1:8081")!
             check = { c in

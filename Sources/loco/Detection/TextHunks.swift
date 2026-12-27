@@ -121,6 +121,40 @@ enum TextHunks {
         return coalesce(hunks, in: old, protected: protected)
     }
 
+    /// The edits that apply every correction to the field at once, in ascending
+    /// order. Corrections that can't be made without touching a link are left out.
+    static func planAll(_ corrections: [SentenceCorrection], in field: String,
+                        protected: [NSRange]) -> [Hunk] {
+        let ns = field as NSString
+        var taken: [NSRange] = [], out: [Hunk] = []
+        for c in corrections {
+            let at = ns.range(of: c.original)
+            guard at.location != NSNotFound,
+                  !taken.contains(where: { NSIntersectionRange($0, at).length > 0 }) else { continue }
+            let links = protected
+                .filter { $0.location < NSMaxRange(at) && NSMaxRange($0) > at.location }
+                .map { NSRange(location: $0.location - at.location, length: $0.length) }
+            guard let hunks = plan(c.original, c.corrected, protected: links) else { continue }
+            taken.append(at)
+            out += hunks.map { Hunk(range: NSRange(location: at.location + $0.range.location,
+                                                   length: $0.range.length),
+                                    replacement: $0.replacement) }
+        }
+        return out.sorted { $0.range.location < $1.range.location }
+    }
+
+    /// Where a caret at `caret` ends up once `hunks` are applied: beside the same
+    /// text as before, or after the replacement if it was inside one.
+    static func moved(_ caret: Int, by hunks: [Hunk]) -> Int {
+        var shift = 0
+        for h in hunks where h.range.location < caret {
+            let length = (h.replacement as NSString).length
+            if NSMaxRange(h.range) > caret { return h.range.location + shift + length }
+            shift += length - h.range.length
+        }
+        return caret + shift
+    }
+
     /// Join edits separated by only a word or two: one replacement reads as one
     /// change, several make the caret hop around the message. Text that may
     /// carry formatting of its own (mentions, emoji codes, code) stays apart.

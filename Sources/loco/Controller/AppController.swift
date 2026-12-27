@@ -43,6 +43,13 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var targetLanguage = UserDefaults.standard.string(forKey: "targetLanguage") ?? "English"
     /// Show the per-change rule explainers under grammar fixes (Settings toggle).
     private var explainFixes = UserDefaults.standard.object(forKey: "explainFixes") as? Bool ?? true
+    /// The ⌘⌘ reminder beside the field. The shortcut works either way.
+    private var showAcceptHint = UserDefaults.standard.object(forKey: "showAcceptHint") as? Bool ?? true
+    private lazy var hintDismiss = HintDismissPanel { [weak self] in
+        guard let self else { return }
+        Log.info(.action, "accept hint turned off")
+        self.setShowAcceptHint(false)
+    }
     /// Apps the user has switched Nib off for: bundle ID → display name.
     private var blockedApps: [String: String] =
         UserDefaults.standard.dictionary(forKey: "blockedApps") as? [String: String] ?? [:]
@@ -66,7 +73,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     // Rephrase: a pill near the current selection; hover it for a proposal.
     private enum PopoverMode { case none, grammar, rephrase }
     private var popoverMode: PopoverMode = .none {
-        didSet { if popoverMode != oldValue { refreshPillState() } }
+        didSet { if popoverMode != oldValue { refreshPillState(); updateAcceptHotKey() } }
     }
     private var pillRect: CGRect?
     private var pillDwell: Timer?                // hover-to-open delay
@@ -182,6 +189,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var rephraseRange: NSRange?          // native write-back range
     private var selectionDebounce: Timer?
     private var rephraseHotKey: GlobalHotKey?     // global shortcut → rephrase
+    // Exists only while a fix card is open, so Tab keeps its normal meaning in
+    // every app the rest of the time.
+    private var acceptHotKey: GlobalHotKey?
+    private var acceptAllTap: CommandDoubleTap?   // ⌘⌘ → accept every fix
+    private var recordingHotKey = false
     private var e2eDriver: E2EDriver?             // dev-only control port (LOCO_E2E_PORT)
 
     // Onboarding sandbox: while true, the selection pill + ⌘` card deliberately
@@ -201,6 +213,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         case grammar, compose, translate
     }
     private var taskServers: [String: LLMServer] = [:]   // model path → server
+    /// Serves the live grammar check when FastGrammar is installed and on.
+    private var fastServer: LLMServer?
+    /// It failed once: use the normal model until the app restarts.
+    private var fastServerFailed = false
+    private var checkNumber = 0
     private var nextTaskPort = 18085
 
     // The card opens against a target; React fetches rewrites and sends back the
@@ -228,6 +245,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var llmClient: LLMClient?
     private var llmReady = false
     private var currentCorrections: [SentenceCorrection] = []
+    /// Underlines for the check in progress, by sentence; nil once it is over.
+    private var earlyRanges: [String: [NSRange]]?
+    private var earlyRenderPending = false
+    /// The field as it was when corrected words were marked green: once its text
+    /// or frame differs, the marks no longer sit on the words.
+    private var acceptedField: (value: Int, frame: CGRect)?
+    private var acceptNumber = 0
+    /// Sentences as the user accepted them. Nib wrote these, so it doesn't
+    /// underline them again; editing one makes it a different sentence.
+    private var acceptedSentences: Set<String> = []
     private var currentFullText: String = ""
     private var checkedValueHash: Int = 0
     private var grammarDebounce: Timer?
@@ -465,6 +492,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         installSignalHandlers()
         registerRephraseHotKey()
+        acceptAllTap = CommandDoubleTap { [weak self] in
+            MainActor.assumeIsolated { self?.acceptAllFixes() }
+        }
 
         // Event-driven: react to focus/value changes via AXObserver, and to app
         // switches via NSWorkspace. A slow safety poll backstops anything not
@@ -520,7 +550,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         // With LanguageTool doing live checks, nothing needs a model until the
         // card opens — don't hold gigabytes resident from launch.
         // (server(for:) starts it on first use.)
-        if !usesLanguageTool { llmServer.start() }
+        if usesLanguageTool { return }
+        // Same with the fast grammar engine: it does the live checks.
+        if let fast = FastGrammar.installed(), fastServer(for: fast) != nil { return }
+        llmServer.start()
     }
 
     private func llmStatusString() -> String {
@@ -935,6 +968,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         let signature = "\(snap.role)|\(NSStringFromRect(axFrame))|\(snap.value.hashValue)"
         if signature == lastSignature { return }
         lastSignature = signature
+        if let a = acceptedField, a.value != snap.value.hashValue || a.frame != axFrame {
+            clearAccepted()
+        }
 
         if snap.value.hashValue != lastValueHash {
             dismissed.removeAll()
@@ -943,6 +979,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
         if snap.value.hashValue != checkedValueHash {
             // Text changed: drop now-stale highlights and recheck after a pause.
+            earlyRanges = nil
             applyDetection([], element: element)
             scheduleRecheck(value: snap.value, appName: appName)
         } else {
@@ -999,8 +1036,28 @@ final class AppController: NSObject, NSApplicationDelegate {
         if usesLanguageTool {
             let lt = LanguageToolClient(
                 baseURL: URL(string: env["LOCO_LT_URL"] ?? "http://127.0.0.1:8081")!)
-            runCheck(value: value, appName: appName, text: text, engine: "languagetool") {
+            runCheck(value: value, appName: appName, text: text, engine: "languagetool") { _ in
                 await lt.corrections(in: text)
+            }
+            return
+        }
+
+        // Fast engine (off by default). Only the live check uses it: the card's
+        // own grammar requests carry a prompt it doesn't know.
+        if let fast = FastGrammar.installed(), let server = fastServer(for: fast) {
+            guard server.status == .ready else {
+                // Comes back through onStatusChange when the model has loaded.
+                currentCorrections = []
+                currentFullText = text
+                checkedValueHash = token
+                applyDetection([], element: AX.focusedElement())
+                return
+            }
+            let client = LLMClient(chatURL: server.chatURL, grammarPrompt: fast.prompt,
+                                   modelFile: URL(fileURLWithPath: fast.model).lastPathComponent,
+                                   streams: true)
+            runCheck(value: value, appName: appName, text: text, engine: "fast") { early in
+                await client.corrections(in: text, early: early)
             }
             return
         }
@@ -1024,7 +1081,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
 
-        runCheck(value: value, appName: appName, text: text, engine: "llm") {
+        runCheck(value: value, appName: appName, text: text, engine: "llm") { _ in
             await client.corrections(in: text)
         }
     }
@@ -1032,7 +1089,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Run one grammar check with whichever engine produced `check`, then
     /// render its corrections — the shared tail of both engine paths.
     private func runCheck(value: String, appName: String?, text: String, engine: String,
-                          _ check: @escaping @Sendable () async -> [SentenceCorrection]) {
+                          _ check: @escaping @Sendable (@escaping @Sendable (String, [NSRange]) -> Void) async -> [SentenceCorrection]) {
         // Links are the user's content, not prose: never squiggle or rewrite
         // their text (a Slack link's title is part of the field value).
         let links = AX.focusedElement().map { AX.linkRanges($0, in: text) } ?? []
@@ -1044,14 +1101,29 @@ final class AppController: NSObject, NSApplicationDelegate {
         grammarTask?.cancel()
         let checkStart = CFAbsoluteTimeGetCurrent()
         isChecking = true
+        checkNumber += 1
+        let number = checkNumber
+        earlyRanges = [:]
+        let settled = acceptedSentences
+        let early: @Sendable (String, [NSRange]) -> Void = { [weak self] sentence, ranges in
+            if settled.contains(Typist.normalized(sentence)) { return }
+            Task { @MainActor in
+                guard let self, self.checkNumber == number, self.earlyRanges != nil else { return }
+                self.earlyRanges?[sentence] = ranges
+                self.renderEarly(value: value, fullText: text, appName: appName, links: links,
+                                 number: number, since: checkStart)
+            }
+        }
         grammarTask = Task { [weak self] in
             // Words the user added to their dictionary are never "errors".
-            let corrections = TextHunks.protect(KnownWords.filter(await check()),
+            let corrections = TextHunks.protect(KnownWords.filter(await check(early)),
                                                 in: text, protected: links)
+                .filter { !settled.contains(Typist.normalized($0.original)) }
             await MainActor.run { self?.isChecking = false }
             if Task.isCancelled { return }
             await MainActor.run {
                 guard let self else { return }
+                self.earlyRanges = nil
                 Log.info(.detect, "check finished", [
                     "fixes": corrections.count,
                     "ms": Int((CFAbsoluteTimeGetCurrent() - checkStart) * 1000),
@@ -1068,11 +1140,39 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Draw what is known so far of a check in progress. These underlines can't be
+    /// clicked: there is no correction to offer yet. Sentences checked in the same
+    /// model run report together, so wait a moment and draw them in one go.
+    private func renderEarly(value: String, fullText: String, appName: String?, links: [NSRange],
+                             number: Int, since start: CFAbsoluteTime) {
+        guard !earlyRenderPending else { return }
+        earlyRenderPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            guard let self else { return }
+            self.earlyRenderPending = false
+            guard self.checkNumber == number, let early = self.earlyRanges,
+                  AX.focusedElement().flatMap({ AX.string($0, kAXValueAttribute) }) == value else { return }
+            let ns = fullText as NSString
+            let pendings = early.flatMap { sentence, ranges -> [Pending] in
+                let at = ns.range(of: sentence)
+                guard at.location != NSNotFound else { return [] }
+                return ranges.map { NSRange(location: at.location + $0.location, length: $0.length) }
+                    .filter { r in !links.contains { NSIntersectionRange($0, r).length > 0 } }
+                    .map { Pending(range: $0, original: sentence, corrected: sentence) }
+            }
+            guard !pendings.isEmpty || !self.lastHighlightsKey.isEmpty else { return }
+            Log.info(.detect, "early underlines", [
+                "count": pendings.count, "ms": Int((CFAbsoluteTimeGetCurrent() - start) * 1000)])
+            self.renderSentenceFixes([], fullText: fullText, appName: appName, early: pendings)
+        }
+    }
+
     /// For each corrected sentence, underline the changed words (diff) and carry
     /// the whole-sentence fix. Browser → rects by text offset; native →
     /// AXBoundsForRange over the value.
     private func renderSentenceFixes(_ corrections: [SentenceCorrection],
-                                     fullText: String, appName: String?) {
+                                     fullText: String, appName: String?,
+                                     early: [Pending]? = nil) {
         // Perf probe: this locates every flagged range with per-range AX bounds
         // queries — the last big burst still on the main thread.
         let t0 = CFAbsoluteTimeGetCurrent()
@@ -1087,7 +1187,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let ns = fullText as NSString
 
         // Changed-word ranges (offsets into fullText) + the sentence each belongs to.
-        var pendings: [Pending] = []
+        var pendings: [Pending] = early ?? []
         for sc in corrections {
             let sentence = ns.range(of: sc.original)
             guard sentence.location != NSNotFound else { continue }
@@ -1110,6 +1210,8 @@ final class AppController: NSObject, NSApplicationDelegate {
                           ranges: pendingList.map { ($0.range.location, $0.range.length) }) {
                 [weak self] rs in
                 guard let self else { return }
+                // The check ended while the page was answering: its result wins.
+                if early != nil, self.earlyRanges == nil { return }
                 var found: [FlaggedWord] = []
                 for rr in rs ?? [] where pendingList.indices.contains(rr.index) {
                     let p = pendingList[rr.index]
@@ -1181,6 +1283,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Deliberately does NOT call server(for:), which spawns a llama-server
         // as a side effect — deciding how to draw the pill must not load a model.
         let canCheck = grammarServerStatus() == .ready || llmServer.status == .ready
+            || fastServer?.status == .ready
         if !canCheck { return .plain }
         return isChecking ? .loading : .idle
     }
@@ -1236,7 +1339,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Commit a set of flagged words to the overlay (and close a stale card).
     private func applyDetection(_ words: [FlaggedWord], element: AXUIElement?) {
         activeElement = element
-        flagged = words
+        // Early underlines have no correction yet: drawn, but not hoverable.
+        flagged = words.filter { $0.corrected != $0.original }
         refreshPillState()
         // Rects are global; the overlay's origin is negative when a display sits
         // left of or above the primary one.
@@ -1244,12 +1348,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         let highlights = words.map {
             Highlight(rect: $0.rect.offsetBy(dx: -offset.x, dy: -offset.y), color: .systemRed)
         }
+        let hint = acceptAllHint(element: element)
         let key = highlights
             .map { "\(Int($0.rect.minX)),\(Int($0.rect.minY)),\(Int($0.rect.width))" }
             .joined(separator: ";")
+            + (hint.map { "|\($0.text)|\(Int($0.corner.x)),\(Int($0.corner.y))" } ?? "")
         if key != lastHighlightsKey {
             lastHighlightsKey = key
-            view.update(highlights: highlights)
+            view.update(highlights: highlights, hint: hint)
+            updateHintDismiss()
         }
         if popoverMode == .grammar, let aw = activeWord,
            !words.contains(where: { $0.id == aw.id }) {
@@ -1258,6 +1365,47 @@ final class AppController: NSObject, NSApplicationDelegate {
             hoveredID = nil
             popoverMode = .none
         }
+    }
+
+    /// The "accept all" reminder at the field's top-right corner, while there are
+    /// fixes to accept.
+    private func acceptAllHint(element: AXUIElement?) -> OverlayView.Hint? {
+        guard showAcceptHint, enabled, !sandboxActive, !flagged.isEmpty,
+              let element, let axFrame = AX.frame(element) else { return nil }
+        let count = flagged.count
+        let text = count == 1 ? "⌘⌘ accepts the fix" : "⌘⌘ accepts \(count) fixes"
+        // A document's field can reach far beyond its window: use what shows.
+        var box = toCocoa(axFrame)
+        if let raw = AX.copy(element, kAXWindowAttribute as String),
+           CFGetTypeID(raw) == AXUIElementGetTypeID(),
+           let windowFrame = AX.frame(raw as! AXUIElement) {
+            let shown = box.intersection(toCocoa(windowFrame))
+            if !shown.isEmpty { box = shown }
+        }
+        let size = OverlayView.Hint.size(text)
+        // Inside a tall field, where the corner is usually empty; above a short
+        // one, or when a flagged word is in the way.
+        var corner = CGPoint(x: box.maxX - 8, y: box.maxY - size.height - 6)
+        let inside = CGRect(x: corner.x - size.width, y: corner.y, width: size.width, height: size.height)
+        if box.height <= 120 || flagged.contains(where: { $0.rect.intersects(inside) }) {
+            corner.y = box.maxY + 3
+        }
+        let offset = window.frame.origin
+        return OverlayView.Hint(text: text, corner: CGPoint(x: corner.x - offset.x, y: corner.y - offset.y))
+    }
+
+    private func updateHintDismiss() {
+        let offset = window.frame.origin
+        hintDismiss.update(hint: view.hintBox?.offsetBy(dx: offset.x, dy: offset.y),
+                           pointer: NSEvent.mouseLocation)
+    }
+
+    private func setShowAcceptHint(_ on: Bool) {
+        showAcceptHint = on
+        UserDefaults.standard.set(on, forKey: "showAcceptHint")
+        lastSignature = ""       // redraw with or without it
+        lastHighlightsKey = ""
+        tick()
     }
 
     private func frontmostIsSelf() -> Bool {
@@ -1332,6 +1480,12 @@ final class AppController: NSObject, NSApplicationDelegate {
         // webview), not native hover-tracking — don't let global mouse moves close it.
         if sandboxActive { return }
         let p = NSEvent.mouseLocation
+        updateHintDismiss()
+        // A flagged word under the button shouldn't open its card.
+        if popoverMode == .none, hintDismiss.isVisible, hintDismiss.frame.contains(p) {
+            cancelGrammarDwell()
+            return
+        }
 
         // Click-through: the morph window is interactive only while the cursor is
         // over the pill or the (morph) card; everywhere else it passes clicks
@@ -1450,8 +1604,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func showCard(for word: FlaggedWord) {
+        activeWord = word        // before the mode: Tab is claimed for this word
         popoverMode = .grammar
-        activeWord = word
         // Grammar: Swift already has the corrected sentence; show it (no fetch).
         // Accept replaces the whole sentence.
         rewriteTarget = RewriteTarget(original: word.original, appName: activeBrowserAppName,
@@ -2336,6 +2490,191 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Claim Tab exactly while a fix card is open.
+    private func updateAcceptHotKey() {
+        guard !recordingHotKey, !sandboxActive, popoverMode == .grammar, activeWord != nil else {
+            acceptHotKey = nil
+            return
+        }
+        guard acceptHotKey == nil else { return }
+        acceptHotKey = GlobalHotKey(keyCode: UInt32(kVK_Tab), modifiers: 0) { [weak self] in
+            // Async: accepting releases this very hotkey.
+            DispatchQueue.main.async { self?.acceptOpenFix() }
+        }
+    }
+
+    /// Tab over an open fix card: the same as clicking Accept.
+    private func acceptOpenFix() {
+        guard popoverMode == .grammar, let word = activeWord else { return }
+        Log.info(.action, "fix accepted", ["by": "tab"])
+        acceptFix(word, text: word.corrected)
+    }
+
+    /// Accept the open card's fix, then mark it in the text.
+    private func acceptFix(_ word: FlaggedWord, text: String) {
+        let element = activeElement, appName = activeBrowserAppName
+        applyRewrite(text: text)
+        finishRephrase()
+        guard let element, !sandboxActive else { return }
+        applyDetection([], element: element)
+        markWhenLanded([SentenceCorrection(original: word.original, corrected: text)],
+                       in: element, appName: appName)
+    }
+
+    /// Apply every underlined fix in the field.
+    private func acceptAllFixes() {
+        guard enabled, !sandboxActive, popoverMode != .rephrase,
+              let element = activeElement, !flagged.isEmpty else { return }
+        let shown = Set(flagged.map(\.original))
+        let fixes = currentCorrections.filter { shown.contains($0.original) }
+        let field = AX.string(element, kAXValueAttribute) ?? ""
+        guard !fixes.isEmpty, field.hashValue == checkedValueHash else {
+            Log.warn(.action, "accept all skipped", ["reason": "field changed since the check"])
+            return
+        }
+        Log.info(.action, "accepting all fixes", ["sentences": fixes.count])
+        if popoverMode == .grammar { closePopover() }
+        if let appName = activeBrowserAppName {
+            for f in fixes {
+                browser.replaceText(appName: appName, original: f.original, replacement: f.corrected)
+            }
+        } else {
+            let hunks = TextHunks.planAll(fixes, in: field,
+                                          protected: AX.linkRanges(element, in: field))
+            guard !hunks.isEmpty else {
+                Log.warn(.action, "write-back refused", ["reason": "fixes would break a link"])
+                NSSound.beep()
+                return
+            }
+            write(hunks, to: element, fieldBefore: field)
+        }
+        applyDetection([], element: element)
+        lastSignature = ""       // the text changed — re-evaluate next tick
+        checkedValueHash = 0
+        markWhenLanded(fixes, in: element, appName: activeBrowserAppName)
+    }
+
+    private func clearAccepted() {
+        acceptedField = nil
+        view.show(accepted: [])
+    }
+
+    /// Show the corrected words in green once the fixes are really in the text and
+    /// it has stopped moving: writing takes a moment in some apps, and a mark put
+    /// down earlier would sit beside its word. Nothing shows if they never land.
+    private func markWhenLanded(_ fixes: [SentenceCorrection], in element: AXUIElement, appName: String?) {
+        clearAccepted()
+        if acceptedSentences.count > 500 { acceptedSentences = [] }
+        for fix in fixes {
+            for s in LLMClient.sentences(in: fix.corrected) { acceptedSentences.insert(Typist.normalized(s)) }
+        }
+        acceptNumber += 1
+        let number = acceptNumber
+        let box = AXBox(element: element)
+        let wanted = fixes.map { Typist.normalized($0.corrected) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var last: String?, same = 0
+            for _ in 0..<130 {   // about 4 seconds
+                usleep(30_000)
+                let value = AX.string(box.element, kAXValueAttribute) ?? ""
+                same = value == last ? same + 1 : 0
+                last = value
+                guard same >= 3 else { continue }
+                let text = Typist.normalized(value)
+                guard wanted.allSatisfy(text.contains) else { continue }
+                DispatchQueue.main.async {
+                    guard let self, self.acceptNumber == number else { return }
+                    guard let appName else {
+                        self.markLanded(fixes, value: value, text: value, element: box.element, appName: nil)
+                        return
+                    }
+                    self.browser.focusedText(appName: appName) { [weak self] dom in
+                        guard let self, self.acceptNumber == number else { return }
+                        self.markLanded(fixes, value: value, text: dom ?? value,
+                                        element: box.element, appName: dom == nil ? nil : appName)
+                    }
+                }
+                return
+            }
+            Log.info(.action, "accepted fixes not marked", ["reason": "not seen in the text"])
+        }
+    }
+
+    private func markLanded(_ fixes: [SentenceCorrection], value: String, text: String,
+                            element: AXUIElement, appName: String?) {
+        guard let frame = AX.frame(element) else { return }
+        let fieldBox = toCocoa(frame), ns = text as NSString
+        // Editors curl quotes as they go in; same length, so offsets still hold.
+        func plain(_ s: String) -> NSString {
+            var out = s
+            for (curly, straight) in [("\u{2018}", "'"), ("\u{2019}", "'"),
+                                      ("\u{201C}", "\""), ("\u{201D}", "\"")] {
+                out = out.replacingOccurrences(of: curly, with: straight)
+            }
+            return out as NSString
+        }
+        let field = plain(text)
+        let pendings = fixes.flatMap { fix -> [Pending] in
+            let at = field.range(of: plain(fix.corrected) as String)
+            guard at.location != NSNotFound else { return [] }
+            return WordDiff.changedRanges(original: fix.corrected, corrected: fix.original).map {
+                Pending(range: NSRange(location: at.location + $0.location, length: $0.length),
+                        original: ns.substring(with: at), corrected: fix.corrected)
+            }
+        }
+        guard !pendings.isEmpty else { return }
+        let show: ([CGRect]) -> Void = { [weak self] rects in
+            guard let self, !rects.isEmpty,
+                  AX.string(element, kAXValueAttribute) == value, AX.frame(element) == frame else { return }
+            Log.info(.action, "accepted fixes marked", ["words": rects.count])
+            self.acceptedField = (value.hashValue, frame)
+            let offset = self.window.frame.origin
+            self.view.show(accepted: rects.map { $0.offsetBy(dx: -offset.x, dy: -offset.y) })
+        }
+        let number = acceptNumber
+        guard let appName else {
+            show(axWords(for: pendings, in: ns, element: element, fieldBox: fieldBox).map(\.rect))
+            return
+        }
+        browser.rects(appName: appName, ranges: pendings.map { ($0.range.location, $0.range.length) }) {
+            [weak self] raw in
+            guard let self, self.acceptNumber == number else { return }
+            show((raw ?? []).map {
+                CGRect(x: fieldBox.minX + $0.x, y: fieldBox.maxY - $0.y - $0.height,
+                       width: $0.width, height: $0.height)
+            }.filter { self.isSaneRect($0, in: fieldBox) })
+        }
+    }
+
+    /// Make several edits in one field, last first so earlier offsets stay valid,
+    /// and put the caret back where the user had it.
+    private func write(_ hunks: [TextHunks.Hunk], to element: AXUIElement, fieldBefore: String) {
+        let expected = TextHunks.apply(hunks, to: fieldBefore)
+        let caret = AX.selectedRange(element).map { TextHunks.moved($0.location + $0.length, by: hunks) }
+            ?? (expected as NSString).length
+        let typist = Typist(element: element)
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard typist.value() == fieldBefore else {
+                Log.warn(.action, "write-back abandoned", ["reason": "field changed meanwhile"])
+                return
+            }
+            var left = hunks
+            while let h = left.last, typist.write(h.range, h.replacement) { left.removeLast() }
+            if !left.isEmpty {
+                // Electron ignores accessibility writes: type the rest instead.
+                Log.info(.action, "write-back falling back to typing", ["edits": left.count])
+                let now = typist.value()
+                guard typist.waitForModifiersUp(), typist.value() == now else {
+                    Log.warn(.action, "write-back abandoned", ["reason": "keys held or field changed"])
+                    return
+                }
+                for h in left.reversed() { typist.replace(h.range, with: h.replacement) }
+            }
+            typist.pinSelection(NSRange(location: caret, length: 0))
+            typist.verifyAndRepair(expected: expected, caret: caret)
+        }
+    }
+
     /// Hotkey pressed: toggle the rephrase card for the current selection.
     private func triggerRephraseHotKey() {
         Log.debug(.action, "rephrase hotkey", [
@@ -2647,6 +2986,10 @@ final class AppController: NSObject, NSApplicationDelegate {
                 popoverPanel.resize(toContentWidth: CGFloat(width), height: CGFloat(height))
             }
         case "applyRewrite":
+            if popoverMode == .grammar, let word = activeWord, let text = body["text"] as? String {
+                acceptFix(word, text: text)
+                break
+            }
             if let text = body["text"] as? String { applyRewrite(text: text) }
             finishRephrase()
         case "passThroughKey":
@@ -3060,7 +3403,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func stopAllServers() {
         llmServer.stop()
-        taskServers.values.forEach { $0.stop() }
+        taskServers.values.forEach { $0.stop() }; fastServer?.stop()
     }
 
     /// AppKit's termination path doesn't run for a bare signal, so `kill`,
@@ -3082,7 +3425,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func quitFromMenu() {
         llmServer.stop()
-        taskServers.values.forEach { $0.stop() }
+        taskServers.values.forEach { $0.stop() }; fastServer?.stop()
         NSApp.terminate(nil)
     }
 
@@ -3266,6 +3609,27 @@ final class AppController: NSObject, NSApplicationDelegate {
         return server
     }
 
+    /// The fast grammar server, started on first use; nil if it doesn't work here.
+    private func fastServer(for fast: FastGrammar) -> LLMServer? {
+        if fastServerFailed { return nil }
+        if let server = fastServer { server.lastUsed = Date(); return server }
+        let server = LLMServer(port: FastGrammar.port, modelPath: fast.model, binary: fast.server)
+        server.onStatusChange = { [weak self] status in
+            guard let self else { return }
+            if case .failed(let reason) = status {
+                Log.error(.server, "fast grammar engine failed, using the normal model", ["reason": reason])
+                self.fastServerFailed = true
+                self.fastServer = nil
+            } else if status != .ready { return }
+            self.lastSignature = ""
+            self.checkedValueHash = 0
+            self.tick()
+        }
+        fastServer = server
+        server.start()
+        return server
+    }
+
     /// Whether the card can ask for rewrites: the compose server is up OR
     /// coming up. The web retries through a cold start (see postChat), so a
     /// lazily-started model (LanguageTool mode, or after an idle reap) shows
@@ -3306,6 +3670,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// is gigabytes — stop any that haven't served a task in 10 minutes. They
     /// respawn transparently on next use (the card shows its loading state).
     private func reapIdleTaskServers() {
+        if let server = fastServer, Date().timeIntervalSince(server.lastUsed) > 300 {
+            server.stop()
+            fastServer = nil
+            Log.info(.server, "fast grammar engine stopped", ["reason": "idle"])
+        }
         for (path, server) in taskServers
         where Date().timeIntervalSince(server.lastUsed) > 300 {
             server.stop()
@@ -3563,7 +3932,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         p.arguments = ["-c", script]
         try? p.run()
         llmServer.stop()
-        taskServers.values.forEach { $0.stop() }
+        taskServers.values.forEach { $0.stop() }; fastServer?.stop()
         NSApp.terminate(nil)
     }
 
@@ -3588,6 +3957,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                                   targetLanguage: targetLanguage,
                                   onboardingCompleted: LLMPaths.onboardingCompleted(),
                                   explainFixes: explainFixes,
+                                  showAcceptHint: showAcceptHint,
                                   blockedApps: blockedApps.map { ["id": $0.key, "name": $0.value] },
                                   currentApp: lastActiveApp.map { ["id": $0.id, "name": $0.name] },
                                   hotkey: hotKeyDisplay(),
@@ -3618,8 +3988,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             }
         case "beginHotkeyRecording":
             rephraseHotKey = nil   // free it so the recorder can capture any combo
+            recordingHotKey = true
+            updateAcceptHotKey()
         case "endHotkeyRecording":
             registerRephraseHotKey()   // re-bind (new combo if one was set)
+            recordingHotKey = false
+            updateAcceptHotKey()
         case "setHotkey":
             if let code = body["code"] as? String {
                 setHotKey(code: code,
@@ -3636,6 +4010,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         case "setExplainFixes":
             explainFixes = (body["value"] as? NSNumber)?.boolValue ?? true
             UserDefaults.standard.set(explainFixes, forKey: "explainFixes")
+        case "setShowAcceptHint":
+            setShowAcceptHint((body["value"] as? NSNumber)?.boolValue ?? true)
         case "listApps":
             sendInstalledApps()
         case "addKnownWord":
@@ -3746,7 +4122,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open(LLMPaths.modelsDir)
         case "quit":
             llmServer.stop()
-            taskServers.values.forEach { $0.stop() }
+            taskServers.values.forEach { $0.stop() }; fastServer?.stop()
             NSApp.terminate(nil)
         default:
             break
@@ -3769,6 +4145,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         lastHighlightsKey = ""
         flagged = []
         view.update(highlights: [])
+        updateHintDismiss()
+        clearAccepted()
+        acceptNumber += 1        // and drop a mark still waiting for its text
         morphPanel.hidePill()
         pillRect = nil
         popoverPanel.orderOut(nil)

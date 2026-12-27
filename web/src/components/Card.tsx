@@ -175,8 +175,8 @@ function GrammarBody({ card }: { card: CardData }) {
           <FixExplanations fixes={fixes} llmUrl={card.llmUrl} />
         )}
       </div>
-      {/* Opened by hovering a squiggle, so it never holds the keyboard — no
-          TAB hint; one click applies, Ignore stops flagging this sentence. */}
+      {/* Opened by hovering a squiggle, so it never holds the keyboard: Swift
+          claims Tab while it is open. Ignore stops flagging this sentence. */}
       <div className="flex items-center justify-end gap-2 p-2">
         {card.addableWord && (
           <Button
@@ -198,6 +198,9 @@ function GrammarBody({ card }: { card: CardData }) {
           onClick={() => send({ type: "applyRewrite", text: card.result })}
         >
           Accept
+          <Kbd variant="outline" className={TAB_KBD}>
+            TAB
+          </Kbd>
         </Button>
       </div>
     </>

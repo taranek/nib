@@ -71,6 +71,7 @@ export interface SettingsState {
   onboardingCompleted: boolean;
   /** Whether to show the per-change rule explainers under grammar fixes. */
   explainFixes: boolean;
+  showAcceptHint: boolean;
   /** Apps the user has switched Nib off for (menu-bar icon → right-click). */
   blockedApps: { id: string; name: string }[];
   /** The app the user was last working in — offered for a one-tap switch off. */
@@ -126,6 +127,7 @@ type OutboundMessage =
   | { type: "beginHotkeyRecording" }
   | { type: "endHotkeyRecording" }
   | { type: "setExplainFixes"; value: boolean }
+  | { type: "setShowAcceptHint"; value: boolean }
   | { type: "unblockApp"; id: string }
   // Ask for the installed-app list; it arrives via setApps.
   | { type: "listApps" }

@@ -175,14 +175,17 @@ final class LLMServer {
     let port: Int
     /// Pinned model for task-specific servers; nil = the app's default model.
     let fixedModelPath: String?
+    /// Server program to run instead of the bundled llama-server.
+    let fixedBinary: String?
     /// Last time a task routed to this server (drives idle shutdown).
     var lastUsed = Date()
     private var process: Process?
     private var owns = false   // did we spawn the server (so we may kill it)?
 
-    init(port: Int = 18080, modelPath: String? = nil) {
+    init(port: Int = 18080, modelPath: String? = nil, binary: String? = nil) {
         self.port = port
         self.fixedModelPath = modelPath
+        self.fixedBinary = binary
     }
 
     var chatURL: URL { URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")! }
@@ -216,7 +219,7 @@ final class LLMServer {
 
     /// Spawn llama-server and poll until it's listening.
     private func spawn() {
-        guard let bin = LLMPaths.resolveBinary() else {
+        guard let bin = fixedBinary ?? LLMPaths.resolveBinary() else {
             status = .failed("llama-server binary not found")
             Log.error(.server, "no llama-server binary", ["expected": LLMPaths.binDir.path])
             return
@@ -372,6 +375,9 @@ struct LLMClient {
     /// Serving model's file name; keeps one model's cached answers from being
     /// returned after the user switches to another.
     var modelFile: String = ""
+    /// The server is the fast grammar engine: it shares one model run between six
+    /// sentences and streams the words it will change before the corrections.
+    var streams = false
 
     private static let correctPrompt = """
     You improve one sentence from a message someone is writing. Read the whole \
@@ -458,7 +464,11 @@ struct LLMClient {
 
     /// Correct the input sentence by sentence (concurrently). Returns only the
     /// sentences the model actually changed, paired with their corrections.
-    func corrections(in text: String) async -> [SentenceCorrection] {
+    /// `early` hears about each sentence as soon as something is known: the ranges
+    /// to underline (offsets into the trimmed sentence), first as marked by a
+    /// streaming server, then as corrected.
+    func corrections(in text: String,
+                     early: (@Sendable (String, [NSRange]) -> Void)? = nil) async -> [SentenceCorrection] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > 1 else { return [] }
 
@@ -468,7 +478,7 @@ struct LLMClient {
         // 12,000-character field: 22 requests in flight, every one of them
         // failing after 1.2s while the machine stuttered. A few at a time
         // finishes sooner and leaves the GPU to the compositor.
-        let inFlight = 3
+        let inFlight = streams ? 6 : 3
         var out: [SentenceCorrection] = []
         let started = DispatchTime.now()
         if sentences.count > inFlight {
@@ -481,14 +491,14 @@ struct LLMClient {
             // finishes, the next starts.
             while index < min(inFlight, sentences.count) {
                 let sentence = sentences[index]
-                group.addTask { await correctSentence(sentence) }
+                group.addTask { await correctSentence(sentence, early: early) }
                 index += 1
             }
             while let result = await group.next() {
                 if let result { out.append(result) }
                 if index < sentences.count {
                     let sentence = sentences[index]
-                    group.addTask { await correctSentence(sentence) }
+                    group.addTask { await correctSentence(sentence, early: early) }
                     index += 1
                 }
             }
@@ -501,9 +511,49 @@ struct LLMClient {
         return out
     }
 
+    private func correctSentence(_ sentence: String,
+                                 early: (@Sendable (String, [NSRange]) -> Void)?) async -> SentenceCorrection? {
+        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = await correctSentence(sentence) { marks in
+            if let mark = EarlyMark.first(of: marks, in: trimmed) { early?(trimmed, [mark]) }
+        }
+        // The model often finds one more thing in its own correction (first the
+        // typo, then the comma). Look again now, so accepting once is enough.
+        // Fast engine only: elsewhere a second look costs too much time.
+        if streams, let first = result, !Task.isCancelled,
+           Self.sentences(in: first.corrected).count == 1,
+           let second = await correctSentence(first.corrected, onMarks: { _ in }),
+           second.corrected != trimmed {
+            result = SentenceCorrection(original: trimmed, corrected: second.corrected)
+        }
+        if let early, !Task.isCancelled {
+            let kept = KnownWords.filter(result.map { [$0] } ?? []).first
+            early(trimmed, kept.map { WordDiff.changedRanges(original: $0.original, corrected: $0.corrected) } ?? [])
+        }
+        return result
+    }
+
+    /// Send a streaming request. Returns the last event, shaped like a plain
+    /// reply except that the message is called `delta`.
+    private func stream(_ request: URLRequest,
+                        onMarks: ([EarlyMark]) -> Void) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        var last = Data(), line = Data()
+        // Not `bytes.lines`: it also splits at U+2028, which JSON may contain.
+        for try await byte in bytes {
+            guard byte == 0x0A else { line.append(byte); continue }
+            defer { line.removeAll(keepingCapacity: true) }
+            guard line.starts(with: Data("data: {".utf8)) else { continue }
+            let event = Data(line.dropFirst(6))
+            if let marks = EarlyMark.parse(event) { onMarks(marks) } else { last = event }
+        }
+        return (last, response)
+    }
+
     /// Correct one sentence in isolation, caching successful results. Returns nil
     /// if the model left it unchanged (or the request failed).
-    private func correctSentence(_ sentence: String) async -> SentenceCorrection? {
+    private func correctSentence(_ sentence: String,
+                                 onMarks: ([EarlyMark]) -> Void) async -> SentenceCorrection? {
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > 1 else { return nil }
 
@@ -535,6 +585,7 @@ struct LLMClient {
             body["grammar"] = Self.correctGrammar
             body["chat_template_kwargs"] = ["enable_thinking": true]
         }
+        if streams { body["stream"] = true }
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
 
         var request = URLRequest(url: chatURL)
@@ -547,7 +598,8 @@ struct LLMClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = streams ? try await stream(request, onMarks: onMarks)
+                                       : try await URLSession.shared.data(for: request)
         } catch {
             // A superseded check cancels its request; that is the system working,
             // not a failure, and logging it as one buries the real ones.
@@ -569,7 +621,7 @@ struct LLMClient {
         guard
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
+              let message = choices.first?[streams ? "delta" : "message"] as? [String: Any],
               let content = message["content"] as? String else { return nil }
 
         let json = content

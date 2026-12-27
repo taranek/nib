@@ -196,6 +196,7 @@ export function Settings() {
     // browser / `npm run dev` stays here so the flow is previewable).
     onboardingCompleted: false,
     explainFixes: true,
+    showAcceptHint: true,
     blockedApps: [],
     downloadedModels: [],
     customModels: [],
@@ -370,6 +371,24 @@ export function Settings() {
                 onCheckedChange={(value) => {
                   setState((s) => ({ ...s, explainFixes: value }));
                   send({ type: "setExplainFixes", value });
+                }}
+              />
+            </div>
+          </section>
+          <section className={SECTION}>
+            <div className={ROW}>
+              <div className={FIELD}>
+                <span className={LABEL}>Accept all hint</span>
+                <span className={HINT}>
+                  Show the ⌘⌘ reminder beside the text field. The shortcut works
+                  either way.
+                </span>
+              </div>
+              <Toggle
+                checked={state.showAcceptHint}
+                onCheckedChange={(value) => {
+                  setState((s) => ({ ...s, showAcceptHint: value }));
+                  send({ type: "setShowAcceptHint", value });
                 }}
               />
             </div>

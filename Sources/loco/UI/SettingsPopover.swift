@@ -180,7 +180,7 @@ final class SettingsPopover: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     /// Push state into the settings UI.
     func setState(enabled: Bool, accessibilityTrusted: Bool, llmStatus: String,
                   model: String, targetLanguage: String, onboardingCompleted: Bool,
-                  explainFixes: Bool, blockedApps: [[String: String]],
+                  explainFixes: Bool, showAcceptHint: Bool, blockedApps: [[String: String]],
                   currentApp: [String: String]?, hotkey: String, downloadedModels: [String],
                   customModels: [String], version: String, taskModels: [String: String],
                   knownWords: [String]) {
@@ -192,6 +192,7 @@ final class SettingsPopover: NSObject, WKScriptMessageHandler, WKNavigationDeleg
             "targetLanguage": targetLanguage,
             "onboardingCompleted": onboardingCompleted,
             "explainFixes": explainFixes,
+            "showAcceptHint": showAcceptHint,
             "blockedApps": blockedApps,
             "currentApp": currentApp as Any,
             "hotkey": hotkey,
