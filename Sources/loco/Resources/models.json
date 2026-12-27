@@ -2,6 +2,24 @@
   "$comment": "Single source of truth for model adapters. Swift reads it via Bundle.module (ModelManifest.swift); the web imports it directly (web/src/models/adapters.ts). Add a model here — nowhere else.",
   "models": [
     {
+      "id": "nib-grammar",
+      "file": "nib-grammar-Q4_K_M.gguf",
+      "url": "https://huggingface.co/taranek/nib-grammar/resolve/d2b41fa82a03c3ad5c524a8a7b25d805940f58b3/nib-grammar-Q4_K_M.gguf?download=true",
+      "display": {
+        "name": "Nib Grammar",
+        "size": "1.9 GB",
+        "note": "Made for Nib · English and German, some Polish",
+        "recommended": true
+      },
+      "capabilities": [
+        "grammar",
+        "compose",
+        "translate"
+      ],
+      "license": "apache-2.0",
+      "grammarPrompt": "Correct the grammar, spelling and punctuation. Change as little as possible, and keep the writer's language, tone and style. If nothing is wrong, return the text unchanged."
+    },
+    {
       "id": "qwen3-4b",
       "file": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
       "url": "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf?download=true",
@@ -9,7 +27,7 @@
         "name": "Qwen3 4B",
         "size": "2.4 GB",
         "note": "Best all-round, strong in many languages",
-        "recommended": true
+        "recommended": false
       },
       "capabilities": [
         "grammar",

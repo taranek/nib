@@ -22,8 +22,8 @@ leaves your Mac.
 - **Rewrite card** — select text anywhere and press <kbd>⌘</kbd><kbd>`</kbd>
   (or hover the pill) for Rephrase / Shorten / Translate tabs, quick-edit chips,
   and a composer for custom instructions.
-- **Local models** — pick from a curated catalog (Qwen3 4B recommended, plus
-  Gemma 4 E2B, EuroLLM 9B, GRMR V3) downloaded straight from Hugging Face, or
+- **Local models** — pick from a curated catalog (Nib Grammar recommended,
+  plus Qwen3 4B, Gemma 3 4B, EuroLLM 9B, GRMR V3) downloaded straight from Hugging Face, or
   supply your own `.gguf` — assignable per task (grammar / writing /
   translation). Served by a bundled `llama-server`.
 - **First-run onboarding** — guided setup (Accessibility → model) plus a
@@ -103,6 +103,7 @@ catalog models:
 
 | Model | License |
 |---|---|
+| [Nib Grammar](https://huggingface.co/taranek/nib-grammar) (fine-tuned Gemma 4 E2B) | Apache-2.0 |
 | Qwen3 4B Instruct 2507 | Apache-2.0 |
 | Gemma 4 E2B IT | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) |
 | EuroLLM 9B Instruct | Apache-2.0 |
