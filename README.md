@@ -22,17 +22,17 @@ leaves your Mac.
 - **Rewrite card** — select text anywhere and press <kbd>⌘</kbd><kbd>`</kbd>
   (or hover the pill) for Rephrase / Shorten / Translate tabs, quick-edit chips,
   and a composer for custom instructions.
-- **Local models** — pick from a curated catalog (Nib Grammar recommended,
-  plus Qwen3 4B, Gemma 3 4B, EuroLLM 9B, GRMR V3) downloaded straight from Hugging Face, or
-  supply your own `.gguf` — assignable per task (grammar / writing /
-  translation). Served by a bundled `llama-server`.
+- **Its own local model** — [Nib Grammar](https://huggingface.co/taranek/nib-grammar),
+  a fine-tuned Gemma 4 E2B for English and German (and some Polish), downloaded
+  once from Hugging Face. It does the grammar checks, rewrites and translations
+  (into English, German or Polish), served by a bundled `llama-server`.
 - **First-run onboarding** — guided setup (Accessibility → model) plus a
   hands-on sandbox to try both interactions before using them for real.
 
 ## Requirements
 
 - macOS 13+, Apple Silicon (the bundled `llama-server` is arm64)
-- ~3 GB disk for a model (downloaded on first run, not bundled)
+- 2 GB of disk for the model (downloaded on first run, not bundled)
 - Accessibility permission (prompted on first launch)
 
 ## Install
@@ -81,7 +81,7 @@ attributes CLI tools to their parent), then re-run.
 | Variable | Purpose |
 |---|---|
 | `LOCO_WEB_URL` | Where the web UI loads from (default: bundled `Resources/web`, dev.sh sets `http://localhost:5173`) |
-| `LOCO_MODEL` | Path to a `.gguf` model (overrides the saved/downloaded one) |
+| `LOCO_MODEL` | Path to a `.gguf` model to run instead of Nib's own (development) |
 | `LOCO_LLAMA_SERVER` | Path to a `llama-server` binary |
 | `LOCO_DEBUG` | Verbose logging |
 
@@ -90,24 +90,27 @@ attributes CLI tools to their parent), then re-run.
 ```sh
 ./scripts/fresh-onboarding.sh   # relaunch in a fresh first-run state (replays onboarding)
 ./scripts/package.sh            # build release/Nib.app + drag-to-install DMG + zip
+./scripts/build-llama-server.sh # build the bundled server (package.sh does this when needed)
 ```
 
 App data lives in `~/Library/Application Support/Nib/` (`bin/llama-server`,
 `models/*.gguf`, `state.json` for the onboarding flag).
 
-## Model licenses & attributions
+## Licenses & attributions
 
-Nib ships **no model weights** — models are downloaded from Hugging Face at the
-user's request (catalog) or supplied by the user (`.gguf`). Licenses of the
-catalog models:
+### Model
 
-| Model | License |
-|---|---|
-| [Nib Grammar](https://huggingface.co/taranek/nib-grammar) (fine-tuned Gemma 4 E2B) | Apache-2.0 |
-| Qwen3 4B Instruct 2507 | Apache-2.0 |
-| Gemma 4 E2B IT | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) |
-| EuroLLM 9B Instruct | Apache-2.0 |
-| GRMR V3 4B | Apache-2.0 (derivative of Gemma 3 — Gemma Terms also apply) |
+Nib ships **no model weights**. It downloads
+[Nib Grammar](https://huggingface.co/taranek/nib-grammar) from Hugging Face: a
+fine-tuned Gemma 4 E2B, Apache-2.0.
+
+### llama.cpp (bundled server)
+
+The app includes `llama-server` from
+[llama.cpp](https://github.com/ggml-org/llama.cpp), MIT licensed
+(`scripts/llama/LICENSE`), with one change: the model file is not read into
+memory up front, which saves about 0.5 GB. The version and the patch are in
+`scripts/build-llama-server.sh` and `scripts/llama/`.
 
 ### Lato (bundled font)
 
@@ -126,9 +129,7 @@ During model evaluation, this project tested
 Koo, Kang; 2023) © Grammarly, licensed
 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 CoEdIT is **not** bundled with, distributed by, or used in Nib; its
-license is **non-commercial**, so it is also not offered in the model
-catalog. If you supply a CoEdIT `.gguf` yourself as a custom model, you are
-responsible for complying with its non-commercial terms.
+license is **non-commercial**.
 
 ## Architecture
 

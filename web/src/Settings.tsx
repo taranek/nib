@@ -17,27 +17,13 @@ import { Toggle } from "@/components/ui/toggle";
 import { Pill } from "@/components/ui/pill";
 import { StatusDot } from "@/components/ui/status-dot";
 import { Onboarding } from "@/components/Onboarding";
-import {
-  CATALOG,
-  CAPABILITY_LABELS,
-  ModelCatalog,
-  type Capability,
-} from "@/components/ModelCatalog";
+import { MODEL, ModelDownload } from "@/components/ModelDownload";
+import { displayName } from "@/models/adapters";
 import { AppBlocklist } from "@/components/AppBlocklist";
 import { Dictionary } from "@/components/Dictionary";
 
-const LANGUAGES = [
-  "English",
-  "Spanish",
-  "German",
-  "French",
-  "Italian",
-  "Portuguese",
-  "Dutch",
-  "Polish",
-  "Japanese",
-  "Chinese",
-];
+// The languages the model was made for; also in AppController.swift.
+const LANGUAGES = ["English", "German", "Polish"];
 
 const inWebView = Boolean(window.webkit?.messageHandlers?.loco);
 
@@ -169,7 +155,7 @@ function NavRow({
 const ROUTE_TITLE: Record<Route, string> = {
   main: "Nib",
   popover: "Popover",
-  models: "Models",
+  models: "Model",
   apps: "Apps",
   dictionary: "Dictionary",
 };
@@ -190,7 +176,7 @@ export function Settings() {
     llmStatus: inWebView ? "Loading model…" : "Ready",
     // In `npm run dev` (browser, not the app) start not-ready so the onboarding
     // is previewable; a real run gets state pushed from Swift immediately.
-    model: inWebView || import.meta.env.DEV ? "—" : "gemma-4-E2B-it-Q4_K_M.gguf",
+    model: inWebView || import.meta.env.DEV ? "—" : MODEL.file,
     targetLanguage: "English",
     // Start in onboarding; Swift pushes the real flag immediately (and a plain
     // browser / `npm run dev` stays here so the flow is previewable).
@@ -198,10 +184,7 @@ export function Settings() {
     explainFixes: true,
     showAcceptHint: true,
     blockedApps: [],
-    downloadedModels: [],
-    customModels: [],
     version: "dev",
-    taskModels: { grammar: "default", compose: "default", translate: "default" },
     knownWords: [],
     hotkey: "⌘`",
   });
@@ -263,19 +246,12 @@ export function Settings() {
 
   const llmReady = state.llmStatus.toLowerCase() === "ready";
   const wrapRef = useRef<HTMLDivElement>(null);
-  // "Change" expands the shared model catalog under the Local AI section.
-  const [browsingModels, setBrowsingModels] = useState(false);
   // Settings is one card with two screens; "apps" replaces the main one.
   const [route, setRoute] = useState<Route>("main");
   // +1 forward (into a sub-page), -1 back — drives the slide direction.
   const [dir, setDir] = useState(1);
   const goTo = (r: Route) => { setDir(1); setRoute(r); };
   const goMain = () => { setDir(-1); setRoute("main"); };
-  // A new model arrived (download, Use, or picker) — collapse the catalog.
-  useEffect(() => {
-    setBrowsingModels(false);
-  }, [state.model]);
-
   useEffect(() => {
     onSetSettings(setState);
     send({ type: "ready" });
@@ -457,84 +433,14 @@ export function Settings() {
                   Local AI
                 </span>
                 <Pill title={state.model}>
-                  {llmReady ? state.model : state.llmStatus}
+                  {llmReady ? displayName(state.model) : state.llmStatus}
                 </Pill>
               </div>
-              <Button
-                size="sm"
-                variant="default"
-                onClick={() => setBrowsingModels((b) => !b)}
-              >
-                {browsingModels ? "Close" : "Change"}
-              </Button>
             </div>
-            {browsingModels && <ModelCatalog state={state} />}
-          </section>
-          <section className={SECTION}>
-            <div className={FIELD}>
-              <span className={LABEL}>Models by task</span>
-              <span className={HINT}>
-                Use a different downloaded model per task, including{" "}
-                <button
-                  onClick={() => send({ type: "openModelsFolder" })}
-                  className="cursor-pointer underline underline-offset-2 transition-colors hover:text-foreground"
-                >
-                  your own .gguf files
-                </button>
-                .
-              </span>
-            </div>
-            {(["grammar", "compose", "translate"] as const).map((task) => {
-              // Downloaded catalog models that support the task, plus any
-              // user-supplied .gguf (assumed fully capable).
-              const eligible = CATALOG.filter(
-                (m) =>
-                  m.caps.includes(task as Capability) &&
-                  state.downloadedModels.includes(m.id),
-              );
-              const pinned = state.taskModels[task];
-              const currentName = pinned.startsWith("file:")
-                ? pinned.slice(5).replace(/\.gguf$/, "")
-                : (CATALOG.find((m) => m.id === pinned)?.name ?? "Default");
-              return (
-                <div key={task} className={ROW}>
-                  <span className="text-[13px] text-subtle">
-                    {CAPABILITY_LABELS[task]}
-                  </span>
-                  <Select
-                    value={currentName}
-                    options={[
-                      {
-                        value: "Default",
-                        description: `Active model (${state.model})`,
-                      },
-                      ...eligible.map((m) => ({
-                        value: m.name,
-                        description: m.note,
-                      })),
-                      ...state.customModels.map((f) => ({
-                        value: f.replace(/\.gguf$/, ""),
-                        description: "Your model",
-                      })),
-                    ]}
-                    onValueChange={(name) => {
-                      const custom = state.customModels.find(
-                        (f) => f.replace(/\.gguf$/, "") === name,
-                      );
-                      const id = custom
-                        ? `file:${custom}`
-                        : (CATALOG.find((m) => m.name === name)?.id ??
-                          "default");
-                      setState((s) => ({
-                        ...s,
-                        taskModels: { ...s.taskModels, [task]: id },
-                      }));
-                      send({ type: "setTaskModel", task, id });
-                    }}
-                  />
-                </div>
-              );
-            })}
+            <span className={HINT}>
+              {MODEL.display.note}. Your text never leaves this Mac.
+            </span>
+            {state.model !== MODEL.file && <ModelDownload />}
           </section>
           </div>
             </>
@@ -552,8 +458,8 @@ export function Settings() {
                 onClick={() => goTo("popover")}
               />
           <NavRow
-                title="Models"
-                subtitle="Local model and per-task assignments."
+                title="Model"
+                subtitle="Runs on your Mac."
                 onClick={() => goTo("models")}
                 status={llmReady}
               />

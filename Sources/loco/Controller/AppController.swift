@@ -40,7 +40,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var lastSettingsTrusted: Bool?
     private var enabled = true
     // Default target language for the Translate tab (persisted).
-    private var targetLanguage = UserDefaults.standard.string(forKey: "targetLanguage") ?? "English"
+    /// The languages the model was made for; also in web/src/Settings.tsx.
+    private static let languages = ["English", "German", "Polish"]
+    private var targetLanguage = UserDefaults.standard.string(forKey: "targetLanguage")
+        .flatMap { AppController.languages.contains($0) ? $0 : nil } ?? "English"
     /// Show the per-change rule explainers under grammar fixes (Settings toggle).
     private var explainFixes = UserDefaults.standard.object(forKey: "explainFixes") as? Bool ?? true
     /// The ⌘⌘ reminder beside the field. The shortcut works either way.
@@ -205,20 +208,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var modelDownload: URLSessionDownloadTask?
     private var modelDownloadProgress: NSKeyValueObservation?
 
-    // Per-task model routing: each task can be pinned to a downloaded catalog
-    // model (UserDefaults "taskModel.<task>" = catalog id; absent = the default
-    // model). Distinct pinned models get their own llama-server, spawned lazily
-    // and kept warm.
+    /// What a request is for. One model serves them all.
     enum LLMTask: String, CaseIterable {
         case grammar, compose, translate
     }
-    private var taskServers: [String: LLMServer] = [:]   // model path → server
     /// Serves the live grammar check when FastGrammar is installed and on.
     private var fastServer: LLMServer?
     /// It failed once: use the normal model until the app restarts.
     private var fastServerFailed = false
     private var checkNumber = 0
-    private var nextTaskPort = 18085
 
     // The card opens against a target; React fetches rewrites and sends back the
     // accepted text, which we write into this target.
@@ -373,6 +371,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         settingsPopover = popover
 
         startLLM()
+        fetchModelIfMissing()
 
         // Reclaim task servers orphaned by a crashed/killed previous session
         // (the main port reclaims itself at spawn; 18085+ would leak).
@@ -381,20 +380,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         reap.arguments = ["-9", "-f", "llama-server.*--port 1808[5-9]"]
         try? reap.run()
 
-        // Idle sweep: drop task-pinned models that haven't been used in 10 min.
+        // Idle sweep: free the model's memory when nobody is writing.
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reapIdleTaskServers() }
+            MainActor.assumeIsolated { self?.reapIdleServers() }
         }
 
         // Perf HUD (right-click the menu-bar icon, or LOCO_PERF=1): live FPS/
         // stall, CPU/RAM, and per-server llama latency.
         PerfHUD.shared.serversProvider = { [weak self] in
             guard let self else { return [] }
-            var servers = [(LLMPaths.modelName().map { String($0.prefix(10)) } ?? "default", llmServer.port)]
-            for (path, server) in taskServers {
-                servers.append((String(URL(fileURLWithPath: path).lastPathComponent.prefix(10)), server.port))
-            }
-            return servers
+            return [(LLMPaths.modelName().map { String($0.prefix(10)) } ?? "default", llmServer.port)]
         }
         if ProcessInfo.processInfo.environment["LOCO_PERF"] != nil {
             PerfHUD.shared.show()
@@ -1290,8 +1285,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     /// Status of the grammar server if one already exists, without creating one.
     private func grammarServerStatus() -> LLMServer.Status {
-        guard let path = taskModelPath(for: .grammar) else { return llmServer.status }
-        return taskServers[path]?.status ?? .stopped
+        llmServer.status
     }
 
     /// Re-render the pill (if visible) with the current state. The pill is not
@@ -1599,8 +1593,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// The server backing `task` if it's already running — never starts one.
     /// Hovering a squiggle must not load a multi-gigabyte model.
     private func runningServer(for task: LLMTask) -> LLMServer? {
-        if let path = taskModelPath(for: task) { return taskServers[path] }
-        return llmServer.status == .ready ? llmServer : nil
+        llmServer.status == .ready ? llmServer : nil
     }
 
     private func showCard(for word: FlaggedWord) {
@@ -3403,7 +3396,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func stopAllServers() {
         llmServer.stop()
-        taskServers.values.forEach { $0.stop() }; fastServer?.stop()
+        fastServer?.stop()
     }
 
     /// AppKit's termination path doesn't run for a bare signal, so `kill`,
@@ -3425,7 +3418,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func quitFromMenu() {
         llmServer.stop()
-        taskServers.values.forEach { $0.stop() }; fastServer?.stop()
+        fastServer?.stop()
         NSApp.terminate(nil)
     }
 
@@ -3494,36 +3487,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         return URL(string: "http://localhost:5173")!
     }
 
-    /// Let the user pick a .gguf model; persist it and reload the LLM server.
-    private func chooseModel() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose a GGUF model"
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        if let gguf = UTType(filenameExtension: "gguf") {
-            panel.allowedContentTypes = [gguf]
-        }
-        // Open in the folder of the current model (resolving symlinks to the real file).
-        if let current = LLMPaths.resolveModel() {
-            panel.directoryURL = URL(fileURLWithPath: current)
-                .resolvingSymlinksInPath()
-                .deletingLastPathComponent()
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        // The settings/onboarding panel floats at .statusBar, above the picker —
-        // drop it while the picker is modal so it doesn't obscure it.
-        settingsPopover?.lowerBelowModal()
-        let response = panel.runModal()
-        settingsPopover?.restoreLevel()
-        guard response == .OK, let url = panel.url else { return }
-        UserDefaults.standard.set(url.path, forKey: "modelPath")
-        llmReady = false
-        llmServer.restart()
-        pushSettingsState()
-    }
-
-    // MARK: - Model catalog (Hugging Face downloads)
+    // MARK: - Model download (Hugging Face)
 
     /// What a model can be trusted with. Raw values are shared with the web UI
     /// (and the manifest's capabilities arrays).
@@ -3542,71 +3506,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         return Set(model.capabilities.compactMap(ModelCapability.init(rawValue:)))
     }
 
-    // MARK: - Per-task model routing
+    // MARK: - Servers
 
-    /// The catalog id pinned to `task`, or nil for "use the default model".
-    private func taskModelID(for task: LLMTask) -> String? {
-        UserDefaults.standard.string(forKey: "taskModel.\(task.rawValue)")
-    }
-
-    /// Absolute path of the model pinned to `task`, nil when it should use the
-    /// default (unset, unknown id, or the file is gone). Pins are either a
-    /// catalog id or "file:<name>" for a user-supplied .gguf in the models dir.
-    private func taskModelPath(for task: LLMTask) -> String? {
-        guard let id = taskModelID(for: task) else { return nil }
-        let file: String
-        if id.hasPrefix("file:") {
-            file = String(id.dropFirst("file:".count))
-        } else if let model = ModelManifest.byID(id) {
-            file = model.file
-        } else {
-            return nil
-        }
-        let path = LLMPaths.modelsDir.appendingPathComponent(file).path
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        // Pinning the same model as the default is a no-op — share the server.
-        if path == LLMPaths.resolveModel() { return nil }
-        return path
-    }
-
-    /// User-supplied .gguf files in the models dir (not from the catalog),
-    /// selectable per task alongside catalog models.
-    private func customModelFiles() -> [String] {
-        let catalogFiles = Set(ModelManifest.models.map(\.file))
-        let items = (try? FileManager.default.contentsOfDirectory(
-            atPath: LLMPaths.modelsDir.path)) ?? []
-        return items
-            .filter { $0.hasSuffix(".gguf") && !$0.hasPrefix(".") && !catalogFiles.contains($0) }
-            .sorted()
-    }
-
-    /// The server responsible for `task`: a warm task server for pinned models,
-    /// else the main one. Spawns the task server on first use.
+    /// The model server, started if it isn't running.
     private func server(for task: LLMTask) -> LLMServer {
-        guard let path = taskModelPath(for: task) else {
-            // The default server is reaped like the task servers when idle
-            // (a resident model is gigabytes — see reapIdleTaskServers), so a
-            // request may find it stopped: bring it back.
-            llmServer.lastUsed = Date()
-            if llmServer.status == .stopped { llmServer.start() }
-            return llmServer
-        }
-        if let existing = taskServers[path] { existing.lastUsed = Date(); return existing }
-        let server = LLMServer(port: nextTaskPort, modelPath: path)
-        nextTaskPort += 1
-        server.onStatusChange = { [weak self] status in
-            guard let self else { return }
-            if status == .ready {
-                // Re-run detection now that the (possibly grammar) server is up.
-                self.lastSignature = ""
-                self.checkedValueHash = 0
-                self.tick()
-            }
-        }
-        taskServers[path] = server
-        server.start()
-        Log.info(.server, "task server spawned", ["model": URL(fileURLWithPath: path).lastPathComponent, "port": server.port])
-        return server
+        // It is stopped when idle (see reapIdleServers): bring it back.
+        llmServer.lastUsed = Date()
+        if llmServer.status == .stopped { llmServer.start() }
+        return llmServer
     }
 
     /// The fast grammar server, started on first use; nil if it doesn't work here.
@@ -3646,7 +3553,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     /// Whether `task`'s backing model supports it (capability check).
     private func taskSupported(_ task: LLMTask) -> Bool {
-        let path = taskModelPath(for: task) ?? LLMPaths.resolveModel()
+        let path = LLMPaths.resolveModel()
         let cap: ModelCapability = switch task {
         case .grammar: .grammar
         case .compose: .compose
@@ -3655,35 +3562,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         return Self.capabilities(ofModelAt: path).contains(cap)
     }
 
-    /// Shut down task servers whose model no longer backs any task (after
-    /// reassignment), so memory isn't held by orphaned models.
-    private func pruneTaskServers() {
-        let needed = Set(LLMTask.allCases.compactMap { taskModelPath(for: $0) })
-        for (path, server) in taskServers where !needed.contains(path) {
-            server.stop()
-            taskServers[path] = nil
-            Log.info(.server, "task server stopped", ["model": URL(fileURLWithPath: path).lastPathComponent, "reason": "no longer pinned"])
-        }
-    }
-
-    /// Task servers are spawned on demand (opening a card) but a resident model
-    /// is gigabytes — stop any that haven't served a task in 10 minutes. They
-    /// respawn transparently on next use (the card shows its loading state).
-    private func reapIdleTaskServers() {
+    /// A resident model is gigabytes: stop it after 5 minutes without use. It
+    /// comes back on the next request (the card shows its loading state).
+    private func reapIdleServers() {
         if let server = fastServer, Date().timeIntervalSince(server.lastUsed) > 300 {
             server.stop()
             fastServer = nil
             Log.info(.server, "fast grammar engine stopped", ["reason": "idle"])
         }
-        for (path, server) in taskServers
-        where Date().timeIntervalSince(server.lastUsed) > 300 {
-            server.stop()
-            taskServers[path] = nil
-            Log.info(.server, "task server stopped", ["model": URL(fileURLWithPath: path).lastPathComponent, "reason": "idle"])
-        }
-        // The default server too: it was resident for the app's whole life,
-        // which under memory pressure means gigabytes pushed into swap while
-        // the user isn't even writing. server(for:) restarts it on demand.
         if llmServer.status == .ready,
            Date().timeIntervalSince(llmServer.lastUsed) > 300 {
             llmServer.stop()
@@ -3691,9 +3577,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Model file name backing `task` (pinned or the default model).
+    /// Model file name backing `task`.
     private func taskModelFile(for task: LLMTask) -> String {
-        let path = taskModelPath(for: task) ?? LLMPaths.resolveModel()
+        let path = LLMPaths.resolveModel()
         return path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "—"
     }
 
@@ -3718,25 +3604,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         return (urls, caps, models)
     }
 
-    /// Catalog ids whose file is already on disk (no need to re-download).
-    private func downloadedModelIDs() -> [String] {
-        ModelManifest.models
-            .filter {
-                FileManager.default.fileExists(
-                    atPath: LLMPaths.modelsDir.appendingPathComponent($0.file).path)
-            }
-            .map(\.id)
-    }
-
-    /// Activate an already-downloaded catalog model (no download).
-    private func selectModel(id: String) {
-        guard let model = ModelManifest.byID(id) else { return }
-        let dest = LLMPaths.modelsDir.appendingPathComponent(model.file)
-        guard FileManager.default.fileExists(atPath: dest.path) else { return }
-        UserDefaults.standard.set(dest.path, forKey: "modelPath")
-        llmReady = false
-        llmServer.restart()
-        pushSettingsState()
+    /// Someone who used another model before gets Nib's own in the background; the
+    /// old one keeps working until it is there. (New users: onboarding does it.)
+    private func fetchModelIfMissing() {
+        guard ProcessInfo.processInfo.environment["LOCO_MODEL"] == nil,
+              let model = ModelManifest.models.first, LLMPaths.resolveModel() != nil,
+              !FileManager.default.fileExists(
+                atPath: LLMPaths.modelsDir.appendingPathComponent(model.file).path) else { return }
+        startModelDownload(id: model.id)
     }
 
     private func startModelDownload(id: String) {
@@ -3745,9 +3620,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(
             at: LLMPaths.modelsDir, withIntermediateDirectories: true)
         let dest = LLMPaths.modelsDir.appendingPathComponent(model.file)
-        // Already on disk — just activate it.
         if FileManager.default.fileExists(atPath: dest.path) {
-            selectModel(id: id)
+            pushSettingsState()
             return
         }
         Log.info(.action, "model download started", ["file": model.file])
@@ -3783,7 +3657,6 @@ final class AppController: NSObject, NSApplicationDelegate {
                         return
                     }
                     Log.info(.action, "model download finished", ["file": model.file])
-                    UserDefaults.standard.set(dest.path, forKey: "modelPath")
                     self.settingsPopover?.setDownload(id: id, progress: 1, done: true)
                     self.llmReady = false
                     self.llmServer.restart()
@@ -3932,7 +3805,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         p.arguments = ["-c", script]
         try? p.run()
         llmServer.stop()
-        taskServers.values.forEach { $0.stop() }; fastServer?.stop()
+        fastServer?.stop()
         NSApp.terminate(nil)
     }
 
@@ -3947,9 +3820,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func pushSettingsState() {
         let trusted = AXIsProcessTrusted()
         lastSettingsTrusted = trusted
-        let taskModels = Dictionary(uniqueKeysWithValues: LLMTask.allCases.map {
-            ($0.rawValue, taskModelID(for: $0) ?? "default")
-        })
         settingsPopover?.setState(enabled: enabled,
                                   accessibilityTrusted: trusted,
                                   llmStatus: llmStatusString(),
@@ -3961,10 +3831,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                                   blockedApps: blockedApps.map { ["id": $0.key, "name": $0.value] },
                                   currentApp: lastActiveApp.map { ["id": $0.id, "name": $0.name] },
                                   hotkey: hotKeyDisplay(),
-                                  downloadedModels: downloadedModelIDs(),
-                                  customModels: customModelFiles(),
                                   version: appVersion,
-                                  taskModels: taskModels,
                                   knownWords: KnownWords.all())
     }
 
@@ -4071,26 +3938,8 @@ final class AppController: NSObject, NSApplicationDelegate {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
             }
-        case "chooseModel":
-            chooseModel()
         case "downloadModel":
             if let id = body["id"] as? String { startModelDownload(id: id) }
-        case "selectModel":
-            if let id = body["id"] as? String { selectModel(id: id) }
-        case "setTaskModel":
-            if let taskName = body["task"] as? String, let task = LLMTask(rawValue: taskName) {
-                let id = body["id"] as? String
-                if let id, id != "default" {
-                    UserDefaults.standard.set(id, forKey: "taskModel.\(task.rawValue)")
-                } else {
-                    UserDefaults.standard.removeObject(forKey: "taskModel.\(task.rawValue)")
-                }
-                _ = server(for: task)   // warm the newly-assigned model
-                pruneTaskServers()
-                // New grammar model → re-run detection against it.
-                if task == .grammar { lastSignature = ""; checkedValueHash = 0 }
-                pushSettingsState()
-            }
         case "cancelDownload":
             cancelModelDownload()
         case "dragWindow":
@@ -4116,13 +3965,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             }
         case "openLogs":
             openLlamaLog()
-        case "openModelsFolder":
-            try? FileManager.default.createDirectory(
-                at: LLMPaths.modelsDir, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(LLMPaths.modelsDir)
         case "quit":
             llmServer.stop()
-            taskServers.values.forEach { $0.stop() }; fastServer?.stop()
+            fastServer?.stop()
             NSApp.terminate(nil)
         default:
             break

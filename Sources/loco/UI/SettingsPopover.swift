@@ -181,8 +181,8 @@ final class SettingsPopover: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     func setState(enabled: Bool, accessibilityTrusted: Bool, llmStatus: String,
                   model: String, targetLanguage: String, onboardingCompleted: Bool,
                   explainFixes: Bool, showAcceptHint: Bool, blockedApps: [[String: String]],
-                  currentApp: [String: String]?, hotkey: String, downloadedModels: [String],
-                  customModels: [String], version: String, taskModels: [String: String],
+                  currentApp: [String: String]?, hotkey: String,
+                  version: String,
                   knownWords: [String]) {
         let payload: [String: Any] = [
             "enabled": enabled,
@@ -196,10 +196,7 @@ final class SettingsPopover: NSObject, WKScriptMessageHandler, WKNavigationDeleg
             "blockedApps": blockedApps,
             "currentApp": currentApp as Any,
             "hotkey": hotkey,
-            "downloadedModels": downloadedModels,
-            "customModels": customModels,
             "version": version,
-            "taskModels": taskModels,
             "knownWords": knownWords,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),

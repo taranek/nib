@@ -134,14 +134,18 @@ enum LLMPaths {
         return nil
     }
 
-    /// Path to a GGUF model. The user provides one (Settings → Change, or by
-    /// dropping a .gguf into the models dir); nil until then.
+    /// Path to the model: Nib's own once it is downloaded. Until then, whatever an
+    /// older version of Nib used (chosen in Settings, or found in the models dir).
     static func resolveModel() -> String? {
+        if let env = ProcessInfo.processInfo.environment["LOCO_MODEL"] { return env }
+        if let own = ModelManifest.models.first.map({ modelsDir.appendingPathComponent($0.file).path }),
+           FileManager.default.fileExists(atPath: own) {
+            return own
+        }
         if let saved = UserDefaults.standard.string(forKey: "modelPath"),
            FileManager.default.fileExists(atPath: saved) {
             return saved
         }
-        if let env = ProcessInfo.processInfo.environment["LOCO_MODEL"] { return env }
         try? FileManager.default.createDirectory(
             at: modelsDir, withIntermediateDirectories: true)
         return firstGGUF(in: modelsDir)

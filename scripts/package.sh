@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Package loco into a redistributable .app (+ zip). Unsigned beyond an ad-hoc
 # signature (required so it launches on Apple Silicon); no Developer ID /
-# notarization yet, and no model bundled — the user supplies a .gguf.
+# notarization yet, and no model bundled — Nib downloads it on first launch.
 #
 # Usage:
 #   scripts/package.sh
 #
 # Optional:
-#   LOCO_LLAMA_SERVER=/path/to/llama-server   # where to copy the server from
+#   LOCO_LLAMA_SERVER=/path/to/llama-server   # ship this server instead of building ours
 #   LOCO_VERSION=0.1.0                          # bundle version
 
 set -euo pipefail
@@ -21,8 +21,9 @@ OUT="release"
 APP="$OUT/$APP_NAME.app"
 CONTENTS="$APP/Contents"
 
-# llama-server source: env override, else the app's support dir (dev copy).
-LLAMA_SRC="${LOCO_LLAMA_SERVER:-$HOME/Library/Application Support/Nib/bin/llama-server}"
+# llama-server: env override, else our own build (made on first use, then kept).
+[[ -n "${LOCO_LLAMA_SERVER:-}" ]] || scripts/build-llama-server.sh
+LLAMA_SRC="${LOCO_LLAMA_SERVER:-.build/llama/llama-server}"
 
 echo "▸ Building web…"
 ( cd web && npm run build )
@@ -47,6 +48,7 @@ if [[ ! -x "$LLAMA_SRC" ]]; then
 fi
 cp "$LLAMA_SRC" "$CONTENTS/Resources/bin/llama-server"
 chmod +w "$CONTENTS/Resources/bin/llama-server"
+cp scripts/llama/LICENSE "$CONTENTS/Resources/bin/llama.cpp-LICENSE"
 
 # Bundle non-system dynamic deps (e.g. Homebrew openssl) next to the binary and
 # rewrite their load paths to @loader_path, recursing into the copied dylibs so
@@ -150,5 +152,5 @@ Share the DMG. On the recipient's Mac (unsigned, so Gatekeeper will warn):
   1. Open the DMG, drag $APP_NAME into Applications.
   2. First launch: right-click → Open (or: xattr -dr com.apple.quarantine /Applications/$APP_NAME.app).
   3. Grant Accessibility when prompted (Settings → Open).
-  4. Download a .gguf model and pick it in $APP_NAME's Settings → Change.
+  4. Wait for the model to download (1.9 GB, once).
 DONE

@@ -76,14 +76,8 @@ export interface SettingsState {
   blockedApps: { id: string; name: string }[];
   /** The app the user was last working in — offered for a one-tap switch off. */
   currentApp?: { id: string; name: string };
-  /** Catalog model ids already downloaded to the models dir. */
-  downloadedModels: string[];
-  /** User-supplied .gguf file names in the models dir (non-catalog). */
-  customModels: string[];
   /** App version ("dev" for unbundled dev builds). */
   version: string;
-  /** Catalog model id assigned per task ("default" = the active model). */
-  taskModels: { grammar: string; compose: string; translate: string };
   /** The personal dictionary: words never flagged. */
   knownWords: string[];
   /** The open-card shortcut, as a display string (e.g. "⌘`"). */
@@ -133,16 +127,8 @@ type OutboundMessage =
   | { type: "listApps" }
   | { type: "setAppBlocked"; id: string; name: string; blocked: boolean }
   | { type: "openAccessibility" }
-  | { type: "chooseModel" }
-  // Download a catalog model from Hugging Face (id from the curated list).
+  // Download the model from Hugging Face (id from models.json).
   | { type: "downloadModel"; id: string }
-  // Activate a catalog model that's already on disk (no download).
-  | { type: "selectModel"; id: string }
-  // Pin a task (grammar/compose/translate) to a catalog model id, a
-  // user-supplied file ("file:<name>.gguf"), or "default".
-  | { type: "setTaskModel"; task: "grammar" | "compose" | "translate"; id: string }
-  // Open the models folder in Finder (drop .gguf files there to use them).
-  | { type: "openModelsFolder" }
   // From the card: a capability disclaimer's button — close card, open settings.
   | { type: "openSettings" }
   | { type: "cancelDownload" }

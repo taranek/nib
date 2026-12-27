@@ -9,7 +9,7 @@ import {
   onSandboxApplied,
   send,
 } from "@/bridge";
-import { CATALOG } from "./ModelCatalog";
+import { MODEL } from "./ModelDownload";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
@@ -370,23 +370,19 @@ function Intro({ onStart }: { onStart: () => void }) {
   );
 }
 
-const DEFAULT_MODEL = CATALOG.find((m) => m.recommended) ?? CATALOG[0];
-
 function Setup({ state }: { state: SettingsState }) {
   const hasModel = !!state.model && state.model !== "—";
-  // Nib picks the model: the catalog's recommended one starts downloading as
-  // soon as this screen opens. Settings still lists the others.
+  // The model starts downloading as soon as this screen opens.
   const [dl, setDl] = useState<DownloadProgress | null>(null);
   const fetchModel = useCallback(() => {
     setDl(null);
-    // Swift ignores this while a download runs, and just activates a model
-    // that is already on disk.
-    send({ type: "downloadModel", id: DEFAULT_MODEL.id });
+    // Swift ignores this while a download runs.
+    send({ type: "downloadModel", id: MODEL.id });
   }, []);
   useEffect(
     () =>
       onDownloadProgress((d) => {
-        if (d.id === DEFAULT_MODEL.id) setDl(d);
+        if (d.id === MODEL.id) setDl(d);
       }),
     [],
   );
@@ -443,7 +439,7 @@ function Setup({ state }: { state: SettingsState }) {
                 ? "It runs entirely on your Mac."
                 : dl?.error
                   ? `${dl.error}. Check your connection and try again.`
-                  : `Downloading ${DEFAULT_MODEL.size}, once. It runs entirely on your Mac.`
+                  : `Downloading ${MODEL.display.size}, once. It runs entirely on your Mac.`
             }
             action={
               hasModel ? null : dl?.error ? (

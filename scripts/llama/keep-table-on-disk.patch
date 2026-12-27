@@ -1,0 +1,17 @@
+Don't read the whole model file into memory up front.
+
+Gemma's per-layer word table is a third of our model file and only a few rows
+are used per message. With the table at the end of the file, the GPU mapping
+leaves it out, and without the prefetch only the rows in use are read.
+
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1339,7 +1339,7 @@
+                 }
+             }
+ 
+-            std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch ? -1 : 0, is_numa);
++            std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), 0, is_numa);
+             mmaps_used.emplace_back(mapping->size(), 0);
+             if (mlock_mmaps) {
+                 std::unique_ptr<llama_mlock> mlock_mmap(new llama_mlock());
