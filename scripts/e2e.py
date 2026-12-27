@@ -160,7 +160,8 @@ def flow(out_dir, dm_prefix,
     if not st:
         step("composer focused", False)
         return steps
-    if (st.get("text") or "").strip():
+    # What the box holds now, not the last checked text: that can still be empty.
+    if (field_text() or st.get("text") or "").strip():
         step("composer empty", False, note="there is a draft here; not touching it")
         return steps
     field = st["field"]
