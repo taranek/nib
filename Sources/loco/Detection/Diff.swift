@@ -18,11 +18,11 @@ enum WordDiff {
             .map { $0.element.range }
     }
 
+    /// Letters of any alphabet (ę, ß, ü) with their accents, digits and apostrophes.
     private static func isWord(_ c: unichar) -> Bool {
-        (c >= 48 && c <= 57)       // 0-9
-            || (c >= 65 && c <= 90) // A-Z
-            || (c >= 97 && c <= 122) // a-z
-            || c == 39 || c == 0x2019 // ' and ’
+        if c == 39 || c == 0x2019 { return true }   // ' and ’
+        guard let scalar = Unicode.Scalar(c) else { return false }
+        return CharacterSet.alphanumerics.contains(scalar)
     }
 
     /// Split into word tokens with their ranges.
