@@ -5,6 +5,15 @@ the text field you're typing in — in **any** app — and offers grammar fixes 
 rewrites powered entirely by a **local LLM** (llama.cpp). Your text never
 leaves your Mac.
 
+[![Nib fixing English, German and Polish messages in Slack, then rephrasing and translating](assets/nib-promo.gif)](https://github.com/taranek/nib/blob/master/assets/nib-promo.mp4)
+
+Click the preview for the full-quality video (28 seconds, no sound).
+
+Nib runs on its own model,
+[**Nib Grammar on Hugging Face**](https://huggingface.co/taranek/nib-grammar):
+a fine-tuned Gemma 4 E2B, 1.9 GB, open under Apache 2.0. You can use it without
+the app too.
+
 > Internal code name: `loco` — the Swift package, binary, and `LOCO_*` env vars
 > keep that name; everything user-facing is **Nib**.
 
@@ -12,13 +21,14 @@ leaves your Mac.
 
 - **Inline checking** — mistakes get a squiggle right in the app you're typing
   in (via the macOS Accessibility API + a transparent, click-through overlay).
-  Hover a squiggle for the fix. The local model reads a whole sentence at a
+  Hover a squiggle for the fix, or double-tap <kbd>⌘</kbd> to accept them all. The local model reads a whole sentence at a
   time, so it catches more than typos: awkward word order, roundabout phrasing,
   a word that doesn't say what you meant. It runs when you pause, not on every
   keystroke.
 - **Rewrite card** — select text anywhere and press <kbd>⌘</kbd><kbd>`</kbd>
-  (or hover the pill) for Rephrase / Shorten / Translate tabs, quick-edit chips,
-  and a composer for custom instructions.
+  (or hover the pill) for Grammar / Rephrase / Translate tabs, quick-edit chips
+  (Shorten, Expand, More formal, Confident), and a composer for custom
+  instructions.
 - **Its own local model** — [Nib Grammar](https://huggingface.co/taranek/nib-grammar),
   a fine-tuned Gemma 4 E2B for English and German (and some Polish), downloaded
   once from Hugging Face. It does the grammar checks, rewrites and translations
