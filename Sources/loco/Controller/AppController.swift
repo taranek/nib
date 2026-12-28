@@ -320,9 +320,8 @@ final class AppController: NSObject, NSApplicationDelegate {
             ])
         }
 
-        // Span every display, not just the primary one: highlight rects are in
-        // global screen coords, and anything outside this window is clipped.
-        let desktop = Self.desktopFrame()
+        // Covers one display at a time: see moveOverlay.
+        let desktop = NSScreen.screens.first?.frame ?? .zero
         window = OverlayWindow(screenFrame: desktop)
         view = OverlayView(frame: NSRect(origin: .zero, size: desktop.size))
         window.contentView = view
@@ -511,7 +510,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.fitOverlayToDesktop() }
+                MainActor.assumeIsolated { self?.displaysChanged() }
             }
         rebuildObservers()
 
@@ -959,6 +958,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if let inWeb = snap.inWebArea { cachedWebArea = (element, inWeb) }
 
         guard let axFrame = snap.frame else { clearIfNeeded(); return }
+        moveOverlay(to: toCocoa(axFrame))
 
         // Re-evaluate only when the text or the field's frame changes.
         let signature = "\(snap.role)|\(NSStringFromRect(axFrame))|\(snap.value.hashValue)"
@@ -4090,26 +4090,29 @@ final class AppController: NSObject, NSApplicationDelegate {
         AX.bounds(of: CFRange(location: ns.location, length: ns.length), in: element).map(toCocoa)
     }
 
+    /// Put the underlines on the display `fieldBox` is on. macOS draws a window
+    /// on one display only (unless "Displays have separate Spaces" is off), so
+    /// the overlay follows the field instead of spanning them all.
+    private func moveOverlay(to fieldBox: CGRect) {
+        guard let display = NSScreen.showing(fieldBox)?.frame, display != window.frame else { return }
+        view.update(highlights: [])     // drawn relative to the old display
+        clearAccepted()
+        window.setFrame(display, display: true)
+        view.frame = NSRect(origin: .zero, size: display.size)
+        lastHighlightsKey = ""          // redraw at the new origin
+        lastSignature = ""
+        Log.info(.ui, "overlay moved to another display", ["frame": NSStringFromRect(display)])
+    }
+
+    private func displaysChanged() {
+        moveOverlay(to: activeElement.flatMap(AX.frame).map(toCocoa) ?? window.frame)
+        morphPanel?.displaysChanged()
+        lastSignature = ""
+        tick()
+    }
+
     /// AX gives global coords with a top-left origin; AppKit views use
-    /// bottom-left. Flip against the primary screen's height. (Single-screen
-    /// PoC — multi-monitor needs per-screen mapping.)
-    /// The union of every display, in global (bottom-left origin) coords.
-    private static func desktopFrame() -> NSRect {
-        NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
-    }
-
-    /// Resize the overlay after a display change, and re-render at the new origin.
-    private func fitOverlayToDesktop() {
-        let desktop = Self.desktopFrame()
-        guard desktop != window.frame else { return }
-        window.setFrame(desktop, display: true)
-        view.frame = NSRect(origin: .zero, size: desktop.size)
-        morphPanel?.fit(to: desktop)
-        Log.info(.ui, "displays changed, overlay resized", ["width": Int(desktop.width), "height": Int(desktop.height)])
-        lastHighlightsKey = ""          // force a redraw at the new origin
-        applyDetection(flagged, element: activeElement)
-    }
-
+    /// bottom-left. Both are measured from the primary display.
     private func toCocoa(_ axRect: CGRect) -> CGRect {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let y = primaryHeight - axRect.origin.y - axRect.size.height

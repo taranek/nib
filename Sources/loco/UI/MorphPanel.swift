@@ -162,18 +162,30 @@ final class MorphPanel: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         setInteractive(overPill || overCard)
     }
 
-    /// Keep the surface spanning the whole (possibly multi-display) desktop.
-    func fit(to desktop: NSRect) {
-        panel.setFrame(desktop, display: true)
-        content.frame = NSRect(origin: .zero, size: desktop.size)
+    /// Cover the display `rect` is on. macOS draws a window on one display only
+    /// (unless "Displays have separate Spaces" is off), so the surface moves to
+    /// where the pill or card is instead of spanning them all.
+    private func follow(_ rect: CGRect) {
+        guard let display = NSScreen.showing(rect)?.frame, display != panel.frame else { return }
+        panel.setFrame(display, display: true)
+        content.frame = NSRect(origin: .zero, size: display.size)
         webView.frame = content.bounds
         repositionPillHit()
+        Log.info(.ui, "card surface moved to another display", ["frame": NSStringFromRect(display)])
+    }
+
+    /// The displays changed: fit again, and re-send positions, which are relative
+    /// to the surface.
+    func displaysChanged() {
+        follow(cardScreenRect ?? pillScreenRect ?? panel.frame)
+        push()
     }
 
     // MARK: - Pill
 
     func showPill(at screenRect: CGRect, state: PillState) {
         pillScreenRect = screenRect
+        if cardScreenRect == nil { follow(screenRect) }
         pillVisible = true
         pillState = state
         content.pillRect = screenRect
@@ -224,6 +236,7 @@ final class MorphPanel: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         cardOrigin = origin
         cardPayload = payload
         cardScreenRect = screenRect
+        follow(screenRect)
         content.cardRect = screenRect
         // Key is allowed while any card is open (a click in a hover card's
         // composer must be able to key the panel); it's only TAKEN for
@@ -460,4 +473,17 @@ private final class FirstClickWebView: WKWebView {
 private final class PillHitView: NSView {
     var onClick: (() -> Void)?
     override func mouseDown(with event: NSEvent) { onClick?() }
+}
+
+extension NSScreen {
+    /// The display showing most of `rect` (global Cocoa coordinates), else the
+    /// one under the pointer.
+    static func showing(_ rect: CGRect) -> NSScreen? {
+        func shared(_ s: NSScreen) -> CGFloat {
+            let part = s.frame.intersection(rect)
+            return part.isNull ? 0 : part.width * part.height
+        }
+        if let best = screens.max(by: { shared($0) < shared($1) }), shared(best) > 0 { return best }
+        return screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? screens.first
+    }
 }
