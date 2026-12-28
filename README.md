@@ -5,9 +5,7 @@ the text field you're typing in — in **any** app — and offers grammar fixes 
 rewrites powered entirely by a **local LLM** (llama.cpp). Your text never
 leaves your Mac.
 
-[![Nib fixing English, German and Polish messages in Slack, then rephrasing and translating](assets/nib-promo.gif)](https://github.com/taranek/nib/blob/master/assets/nib-promo.mp4)
-
-Click the preview for the full-quality video (28 seconds, no sound).
+https://github.com/user-attachments/assets/c365563b-87ec-480f-a3dc-5b7fbcbc531e
 
 Nib runs on its own model,
 [**Nib Grammar on Hugging Face**](https://huggingface.co/taranek/nib-grammar):
