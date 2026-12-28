@@ -158,13 +158,6 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
-/* Squircle corners wherever a border-radius is used (engines that support it). */
-*,
-*::before,
-*::after {
-  corner-shape: squircle;
-}
-
 /* Respect "Reduce motion" for CSS-driven motion (Motion's JS animations are
    handled by the root MotionConfig reducedMotion="user"). */
 @media (prefers-reduced-motion: reduce) {
