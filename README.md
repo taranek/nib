@@ -5,7 +5,7 @@ the text field you're typing in — in **any** app — and offers grammar fixes 
 rewrites powered entirely by a **local LLM** (llama.cpp). Your text never
 leaves your Mac.
 
-https://github.com/user-attachments/assets/c365563b-87ec-480f-a3dc-5b7fbcbc531e
+https://github.com/user-attachments/assets/182e2a8d-4cf8-4af7-89a4-fbe687191717
 
 Nib runs on its own model,
 [**Nib Grammar on Hugging Face**](https://huggingface.co/taranek/nib-grammar):
